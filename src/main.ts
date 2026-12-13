@@ -197,11 +197,11 @@ function renderWaveformHtml(peaks: number[]): string {
 }
 
 async function saveClipToAbletonFolder(clip: VoiceClipMeta): Promise<boolean> {
-  if (!abletonFolderHandle || !relaySnapshot.hostToken || !relaySnapshot.room) {
+  if (!abletonFolderHandle || !relaySnapshot.room) {
     return false;
   }
   try {
-    const fileUrl = resolveClipFileUrl(clip.id, relaySnapshot.room, relaySnapshot.hostToken);
+    const fileUrl = resolveClipFileUrl(clip.id, relaySnapshot.room, clip.key);
     const res = await fetch(fileUrl);
     if (!res.ok) return false;
     const wavBlob = await res.blob();
@@ -240,14 +240,13 @@ async function uploadPendingDraft(labelInputId: string): Promise<void> {
   const label = (labelInput?.value || '').trim().slice(0, 36);
 
   try {
-    const uploadUrl = resolveClipUploadUrl(
-      relaySnapshot.room,
-      relaySnapshot.role === 'host' ? relaySnapshot.hostToken : null,
-    );
+    const uploadUrl = resolveClipUploadUrl(relaySnapshot.room);
+    const hostToken = relaySnapshot.role === 'host' ? relaySnapshot.hostToken : null;
     const res = await fetch(uploadUrl, {
       method: 'POST',
       headers: {
         'Content-Type': 'audio/wav',
+        ...(hostToken ? { 'X-Host-Token': hostToken } : {}),
         'X-Clip-Label': encodeURIComponent(label),
         'X-Clip-Duration': String(pendingDraft.durationMs),
         'X-Clip-Peaks': pendingDraft.peaks.join(','),
@@ -1031,12 +1030,11 @@ function renderHostClipsList(): void {
   }
 
   listEl.innerHTML = '';
-  const token = relaySnapshot.hostToken || '';
   const room = relaySnapshot.room;
 
   for (const clip of voiceClips) {
-    const fileUrl = resolveClipFileUrl(clip.id, room, token, false);
-    const downloadUrl = resolveClipFileUrl(clip.id, room, token, true);
+    const fileUrl = resolveClipFileUrl(clip.id, room, clip.key, false);
+    const downloadUrl = resolveClipFileUrl(clip.id, room, clip.key, true);
     const isPlaying = activePlayingKey === `clip:${clip.id}`;
     const isSaved = savedToFolderIds.has(clip.id);
 
