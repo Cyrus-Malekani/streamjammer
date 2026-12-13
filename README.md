@@ -109,6 +109,7 @@ See [config.example.env](config.example.env).
 | `PAUSED_MESSAGE` | | Shown to guests while paused |
 | `MAX_CLIP_SECONDS` | `15` | Voice clip length, up to 60 |
 | `MAX_CLIPS`, `MAX_PEERS`, `MAX_ROOMS` | `20`, `64`, `200` | Limits |
+| `MAX_TOTAL_CLIP_MB` | `200` | Stored clips across all rooms, 10–4096 |
 
 ## Good to know
 

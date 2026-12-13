@@ -18,6 +18,8 @@ export function readConfig(env = process.env) {
     maxPeers: int('MAX_PEERS', 64, 2, 1000),
     maxClips: int('MAX_CLIPS', 20, 1, 200),
     maxClipSeconds,
+    // All rooms together; clips are held in memory.
+    maxTotalClipBytes: int('MAX_TOTAL_CLIP_MB', 200, 10, 4096) * 1024 * 1024,
     // 16-bit 44.1 kHz mono is 88200 bytes/s; keep 20 % headroom.
     maxClipBytes: Math.max(2.5 * 1024 * 1024, Math.round(maxClipSeconds * 88200 * 1.2)),
   };

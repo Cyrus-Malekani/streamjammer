@@ -47,9 +47,6 @@ const WS_TOKEN_PREFIX = 'token.';
  * }} ClientEntry
  */
 
-/** @type {Map<string, Room>} */
-const rooms = new Map();
-
 /**
  * Enough for every claim that can be made within the TTL: a new one needs a
  * hosted room to be cleaned up, which happens at most once per grace period and
@@ -380,11 +377,23 @@ export function createRelayServer(config = readConfig()) {
     maxPeers: MAX_PEERS_PER_ROOM,
     maxClips: MAX_CLIPS_PER_ROOM,
     maxClipBytes: MAX_CLIP_BYTES,
+    maxTotalClipBytes: MAX_TOTAL_CLIP_BYTES,
     pausedMessage: DEFAULT_DISABLED_MESSAGE,
     emptyRoomGraceMs = EMPTY_ROOM_GRACE_MS, // overridden by tests only
   } = config;
 
+  /** @type {Map<string, Room>} */
+  const rooms = new Map();
   const claims = createClaimRegistry({ max: claimCap(MAX_ROOMS) });
+
+  /** Bytes of audio held in all rooms together. */
+  function storedClipBytes() {
+    let total = 0;
+    for (const room of rooms.values()) {
+      for (const clip of room.clips) total += clip.sizeBytes;
+    }
+    return total;
+  }
 
   /** Remove a room, moving its owner's claim to the registry. */
   function deleteRoom(roomId, room) {
@@ -416,7 +425,13 @@ export function createRelayServer(config = readConfig()) {
         clientCount += r.clients.size;
         clipCount += r.clips.length;
       }
-      sendJson(res, 200, { ok: true, rooms: rooms.size, clients: clientCount, clips: clipCount });
+      sendJson(res, 200, {
+        ok: true,
+        rooms: rooms.size,
+        clients: clientCount,
+        clips: clipCount,
+        clipBytes: storedClipBytes(),
+      });
       return;
     }
 
@@ -462,6 +477,15 @@ export function createRelayServer(config = readConfig()) {
 
       if (!isValidWavBuffer(wavBuffer)) {
         sendJson(res, 400, { error: 'Invalid WAV file format.' });
+        return;
+      }
+
+      // A full room drops its oldest clips to make space, so those don't count.
+      // Other rooms' clips are never dropped: a stranger could wipe them.
+      const evictCount = Math.max(0, room.clips.length + 1 - MAX_CLIPS_PER_ROOM);
+      const freed = room.clips.slice(0, evictCount).reduce((sum, c) => sum + c.sizeBytes, 0);
+      if (storedClipBytes() - freed + wavBuffer.length > MAX_TOTAL_CLIP_BYTES) {
+        sendJson(res, 507, { error: 'Clip storage is full. Delete some clips and try again.' });
         return;
       }
 

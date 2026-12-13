@@ -21,11 +21,14 @@ PORT="${PORT:-8787}"
 NGINX_SITE="${NGINX_SITE:-1}"
 TLS="${TLS:-1}"
 MAX_CLIP_SECONDS="${MAX_CLIP_SECONDS:-15}"
+MAX_TOTAL_CLIP_MB="${MAX_TOTAL_CLIP_MB:-200}"
 
 [[ $DOMAIN =~ ^[A-Za-z0-9.-]+$ ]] || die "DOMAIN is not a host name"
 [[ $BASE_PATH =~ ^(/[A-Za-z0-9_-]+)*$ ]] || die "BASE_PATH must look like /jam"
 [[ $PORT =~ ^[0-9]+$ ]] || die "PORT must be a number"
 [[ $MAX_CLIP_SECONDS =~ ^[0-9]+$ ]] || die "MAX_CLIP_SECONDS must be a number"
+[[ $MAX_TOTAL_CLIP_MB =~ ^[1-9][0-9]+$ ]] && ((MAX_TOTAL_CLIP_MB <= 4096)) ||
+  die "MAX_TOTAL_CLIP_MB must be 10-4096"
 if [[ $TLS == 1 && $NGINX_SITE == 1 ]]; then
   [[ ${EMAIL:-} == *@* && $EMAIL != you@example.com ]] || die "set EMAIL"
   [[ $DOMAIN != jam.example.com ]] || die "set DOMAIN"
@@ -81,13 +84,15 @@ chmod -R a+rX "$APP_DIR" "$WEB_DIR"
 step "Relay service"
 : >"$ENV_FILE"
 for key in APP_NAME ROOM_PREFIX PAUSED_MESSAGE BASE_PATH PORT \
-  MAX_CLIP_SECONDS MAX_CLIPS MAX_PEERS MAX_ROOMS; do
+  MAX_CLIP_SECONDS MAX_CLIPS MAX_PEERS MAX_ROOMS MAX_TOTAL_CLIP_MB; do
   value="${!key:-}"
   [[ $value != *[\"\\\$\`]* ]] || die "$key has a forbidden character"
   printf '%s="%s"\n' "$key" "$value" >>"$ENV_FILE"
 done
 echo 'HOST="127.0.0.1"' >>"$ENV_FILE"
 
+# Stored clips plus room for Node itself and uploads in flight.
+memory_max_mb=$((MAX_TOTAL_CLIP_MB + 312))
 cat >/etc/systemd/system/streamjammer.service <<UNIT
 [Unit]
 Description=streamjammer relay
@@ -99,6 +104,7 @@ EnvironmentFile=$ENV_FILE
 ExecStart=/usr/bin/node start.mjs
 DynamicUser=yes
 Restart=always
+MemoryMax=${memory_max_mb}M
 
 [Install]
 WantedBy=multi-user.target
