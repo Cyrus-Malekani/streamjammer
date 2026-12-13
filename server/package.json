@@ -1,0 +1,12 @@
+{
+  "name": "korpikorv-relay",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "start": "node start.mjs"
+  },
+  "dependencies": {
+    "ws": "^8.18.1"
+  }
+}

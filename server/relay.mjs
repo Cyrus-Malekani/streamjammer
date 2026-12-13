@@ -1,0 +1,652 @@
+import http from 'node:http';
+import crypto from 'node:crypto';
+import { WebSocketServer, WebSocket } from 'ws';
+
+const MAX_ROOMS = 200;
+const MAX_PEERS_PER_ROOM = 64;
+const MAX_SLIDERS = 16;
+const MAX_CLIPS_PER_ROOM = 20;
+const MAX_CLIP_BYTES = Math.round(2.5 * 1024 * 1024); // 2.5 MB (~15s 16-bit 44.1kHz mono WAV is ~1.3 MB)
+const EMPTY_ROOM_GRACE_MS = 5 * 60 * 1000;
+const DEFAULT_DISABLED_MESSAGE = 'Paused — Eyes on the live stream!';
+
+/**
+ * @typedef {{ id: string, name: string, channel: number, cc: number, value: number }} SyncedSlider
+ * @typedef {{
+ *   id: string,
+ *   filename: string,
+ *   label: string,
+ *   durationMs: number,
+ *   sizeBytes: number,
+ *   peaks: number[],
+ *   fromRole: 'host' | 'guest',
+ *   createdAt: number,
+ *   wavBuffer: Buffer
+ * }} StoredClip
+ * @typedef {{
+ *   hostToken: string | null,
+ *   enabled: boolean,
+ *   micEnabled: boolean,
+ *   disabledMessage: string,
+ *   sliders: SyncedSlider[],
+ *   clips: StoredClip[],
+ *   nextClipNum: number,
+ *   clients: Map<string, ClientEntry>,
+ *   cleanupTimer: ReturnType<typeof setTimeout> | null
+ * }} Room
+ * @typedef {{
+ *   id: string,
+ *   ws: WebSocket,
+ *   room: string,
+ *   role: 'host' | 'guest',
+ *   abletonReady: boolean,
+ *   alive: boolean
+ * }} ClientEntry
+ */
+
+/** @type {Map<string, Room>} */
+const rooms = new Map();
+
+export function sanitizeRoomId(raw) {
+  if (typeof raw !== 'string') return '';
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]/g, '')
+    .slice(0, 48);
+}
+
+function clampInt(val, min, max, fallback) {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, Math.round(n)));
+}
+
+function sanitizeToken(raw) {
+  if (typeof raw !== 'string') return '';
+  return raw.trim().replace(/[^a-fA-F0-9]/g, '').slice(0, 64);
+}
+
+function tokensEqual(a, b) {
+  if (!a || !b || a.length !== b.length) return false;
+  return crypto.timingSafeEqual(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'));
+}
+
+function sanitizeSliders(raw) {
+  if (!Array.isArray(raw) || raw.length === 0) return null;
+  return raw.slice(0, MAX_SLIDERS).map((s, idx) => ({
+    id:
+      typeof s?.id === 'string' && s.id.trim()
+        ? s.id.trim().slice(0, 48)
+        : `slider-${idx + 1}`,
+    name:
+      typeof s?.name === 'string' && s.name.trim()
+        ? s.name.trim().slice(0, 32)
+        : `Slider ${idx + 1}`,
+    channel: clampInt(s?.channel, 1, 16, 1),
+    cc: clampInt(s?.cc, 0, 127, 20),
+    value: clampInt(s?.value, 0, 127, 64),
+  }));
+}
+
+function sanitizeClipLabel(raw) {
+  if (typeof raw !== 'string') return '';
+  try {
+    raw = decodeURIComponent(raw);
+  } catch {
+    // Keep raw if not URI-encoded
+  }
+  return raw.trim().replace(/[\r\n\t]+/g, ' ').slice(0, 36);
+}
+
+function makeSafeFilename(num, label) {
+  const prefix = String(num).padStart(2, '0');
+  const slug = label
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 24);
+  return `${prefix}-${slug || 'voice-clip'}.wav`;
+}
+
+function parsePeaksHeader(raw) {
+  if (typeof raw !== 'string' || !raw.trim()) return [];
+  return raw
+    .split(',')
+    .slice(0, 64)
+    .map((p) => clampInt(p, 0, 100, 10));
+}
+
+function isValidWavBuffer(buf) {
+  if (!Buffer.isBuffer(buf) || buf.length < 44) return false;
+  return buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WAVE';
+}
+
+function toClipMeta(clip) {
+  return {
+    id: clip.id,
+    filename: clip.filename,
+    label: clip.label,
+    durationMs: clip.durationMs,
+    sizeBytes: clip.sizeBytes,
+    peaks: clip.peaks,
+    fromRole: clip.fromRole,
+    createdAt: clip.createdAt,
+  };
+}
+
+function toPublicSliders(sliders) {
+  return sliders.map(({ id, name, value }) => ({ id, name, value }));
+}
+
+function defaultSliders() {
+  return [{ id: 'slider-1', name: 'Slider 1', channel: 1, cc: 20, value: 64 }];
+}
+
+function safeSend(ws, payload) {
+  if (ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify(payload));
+  }
+}
+
+function getRoomCounts(room) {
+  let hosts = 0;
+  let guests = 0;
+  let abletonBridges = 0;
+  for (const c of room.clients.values()) {
+    if (c.role === 'host') hosts++;
+    else guests++;
+    if (c.abletonReady) abletonBridges++;
+  }
+  return { hosts, guests, peers: room.clients.size, abletonBridges };
+}
+
+function broadcastPresence(room) {
+  const counts = getRoomCounts(room);
+  const msg = {
+    t: 'presence',
+    ...counts,
+    hostOnline: counts.hosts > 0,
+  };
+  for (const c of room.clients.values()) {
+    safeSend(c.ws, msg);
+  }
+}
+
+function broadcastConfig(room, senderId) {
+  const hostPayload = JSON.stringify({
+    t: 'config',
+    from: senderId,
+    sliders: room.sliders,
+  });
+  const guestPayload = JSON.stringify({
+    t: 'config',
+    from: senderId,
+    sliders: toPublicSliders(room.sliders),
+  });
+
+  for (const c of room.clients.values()) {
+    if (c.id === senderId || c.ws.readyState !== WebSocket.OPEN) continue;
+    c.ws.send(c.role === 'host' ? hostPayload : guestPayload);
+  }
+}
+
+function broadcastEnabled(room) {
+  const msg = JSON.stringify({
+    t: 'enabled',
+    enabled: room.enabled,
+    disabledMessage: room.disabledMessage,
+  });
+  for (const c of room.clients.values()) {
+    if (c.ws.readyState === WebSocket.OPEN) {
+      c.ws.send(msg);
+    }
+  }
+}
+
+function broadcastMicEnabled(room) {
+  const msg = JSON.stringify({
+    t: 'mic_enabled',
+    micEnabled: room.micEnabled,
+  });
+  for (const c of room.clients.values()) {
+    if (c.ws.readyState === WebSocket.OPEN) {
+      c.ws.send(msg);
+    }
+  }
+}
+
+function broadcastToHosts(room, payload) {
+  const serialized = JSON.stringify(payload);
+  for (const c of room.clients.values()) {
+    if (c.role === 'host' && c.ws.readyState === WebSocket.OPEN) {
+      c.ws.send(serialized);
+    }
+  }
+}
+
+function broadcastCc(room, senderId, slider, value, force) {
+  const hostMsg = JSON.stringify({
+    t: 'cc',
+    from: senderId,
+    sliderId: slider.id,
+    channel: slider.channel,
+    cc: slider.cc,
+    value,
+    force,
+  });
+  const guestMsg = JSON.stringify({
+    t: 'cc',
+    from: senderId,
+    sliderId: slider.id,
+    value,
+  });
+
+  for (const c of room.clients.values()) {
+    if (c.id === senderId || c.ws.readyState !== WebSocket.OPEN) continue;
+    c.ws.send(c.role === 'host' ? hostMsg : guestMsg);
+  }
+}
+
+function readRequestBody(req, maxBytes) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    req.on('data', (chunk) => {
+      total += chunk.length;
+      if (total > maxBytes) {
+        reject(Object.assign(new Error('Payload too large'), { statusCode: 413 }));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks)));
+    req.on('error', reject);
+  });
+}
+
+function sendJson(res, statusCode, payload) {
+  res.writeHead(statusCode, {
+    'Content-Type': 'application/json',
+    'Cache-Control': 'no-store',
+  });
+  res.end(JSON.stringify(payload));
+}
+
+export function createRelayServer() {
+  const httpServer = http.createServer(async (req, res) => {
+    const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
+    // Strip optional /korpikorv prefix so both local Vite (/api/...) and nginx (/korpikorv/api/...) work identically
+    const normalizedPath = url.pathname.replace(/^\/korpikorv(?=\/)/, '');
+
+    if (normalizedPath === '/health') {
+      let clientCount = 0;
+      let clipCount = 0;
+      for (const r of rooms.values()) {
+        clientCount += r.clients.size;
+        clipCount += r.clips.length;
+      }
+      sendJson(res, 200, { ok: true, rooms: rooms.size, clients: clientCount, clips: clipCount });
+      return;
+    }
+
+    // POST /api/clips?room=<code>[&token=<hostToken>] -> Upload 16-bit WAV voice clip
+    if (req.method === 'POST' && normalizedPath === '/api/clips') {
+      const roomId = sanitizeRoomId(url.searchParams.get('room') || '');
+      const token = sanitizeToken(url.searchParams.get('token') || '');
+      const room = roomId ? rooms.get(roomId) : null;
+
+      if (!room || !room.hostToken) {
+        sendJson(res, 404, { error: 'Room not active.' });
+        return;
+      }
+
+      const isHost = Boolean(token && tokensEqual(token, room.hostToken));
+      if (!isHost && (!room.enabled || !room.micEnabled)) {
+        sendJson(res, 403, { error: 'Voice clip recording is currently paused by the host.' });
+        return;
+      }
+
+      let wavBuffer;
+      try {
+        wavBuffer = await readRequestBody(req, MAX_CLIP_BYTES);
+      } catch (err) {
+        const status = err && typeof err === 'object' && 'statusCode' in err ? err.statusCode : 400;
+        sendJson(res, Number(status) || 400, {
+          error: status === 413 ? 'Clip exceeds maximum allowed size (2.5 MB).' : 'Upload failed.',
+        });
+        return;
+      }
+
+      if (!isValidWavBuffer(wavBuffer)) {
+        sendJson(res, 400, { error: 'Invalid WAV file format.' });
+        return;
+      }
+
+      const label = sanitizeClipLabel(String(req.headers['x-clip-label'] || ''));
+      const durationMs = clampInt(req.headers['x-clip-duration'], 100, 20_000, 1000);
+      const peaks = parsePeaksHeader(String(req.headers['x-clip-peaks'] || ''));
+
+      const clipNum = room.nextClipNum++;
+      const filename = makeSafeFilename(clipNum, label);
+      /** @type {StoredClip} */
+      const clip = {
+        id: crypto.randomBytes(6).toString('hex'),
+        filename,
+        label: label || `Voice Clip #${clipNum}`,
+        durationMs,
+        sizeBytes: wavBuffer.length,
+        peaks,
+        fromRole: isHost ? 'host' : 'guest',
+        createdAt: Date.now(),
+        wavBuffer,
+      };
+
+      room.clips.push(clip);
+      while (room.clips.length > MAX_CLIPS_PER_ROOM) {
+        const evicted = room.clips.shift();
+        if (evicted) {
+          broadcastToHosts(room, { t: 'clip_deleted', clipId: evicted.id });
+        }
+      }
+
+      const meta = toClipMeta(clip);
+      broadcastToHosts(room, { t: 'clip_added', clip: meta });
+      sendJson(res, 201, { ok: true, clip: meta });
+      return;
+    }
+
+    // GET /api/clips/:clipId?room=<code>&token=<hostToken>[&download=1] -> Download/Play WAV (Host only)
+    const clipMatch = normalizedPath.match(/^\/api\/clips\/([a-f0-9]{12})$/);
+    if (req.method === 'GET' && clipMatch) {
+      const clipId = clipMatch[1];
+      const roomId = sanitizeRoomId(url.searchParams.get('room') || '');
+      const token = sanitizeToken(url.searchParams.get('token') || '');
+      const room = roomId ? rooms.get(roomId) : null;
+
+      if (!room || !room.hostToken || !token || !tokensEqual(token, room.hostToken)) {
+        sendJson(res, 403, { error: 'Host authorization required.' });
+        return;
+      }
+
+      const clip = room.clips.find((c) => c.id === clipId);
+      if (!clip) {
+        sendJson(res, 404, { error: 'Clip not found.' });
+        return;
+      }
+
+      const forceDownload = url.searchParams.get('download') === '1';
+      res.writeHead(200, {
+        'Content-Type': 'audio/wav',
+        'Content-Length': String(clip.wavBuffer.length),
+        'Content-Disposition': `${forceDownload ? 'attachment' : 'inline'}; filename="${clip.filename}"`,
+        'Cache-Control': 'no-store',
+      });
+      res.end(clip.wavBuffer);
+      return;
+    }
+
+    res.writeHead(426, { 'Content-Type': 'text/plain' });
+    res.end('WebSocket connection required');
+  });
+
+  const wss = new WebSocketServer({
+    server: httpServer,
+    maxPayload: 16 * 1024,
+  });
+
+  wss.on('connection', (ws, req) => {
+    const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
+    const roomId = sanitizeRoomId(url.searchParams.get('room') || '');
+    const action = url.searchParams.get('action') || 'join';
+    const providedToken = sanitizeToken(url.searchParams.get('token') || '');
+
+    if (!roomId) {
+      ws.close(1008, 'Missing or invalid room code');
+      return;
+    }
+
+    let room = rooms.get(roomId);
+    /** @type {'host' | 'guest'} */
+    let role = 'guest';
+    let issuedToken = undefined;
+
+    if (!room) {
+      if (rooms.size >= MAX_ROOMS) {
+        ws.close(1013, 'Server room limit reached');
+        return;
+      }
+
+      if (action === 'create') {
+        const hostToken = providedToken || crypto.randomBytes(18).toString('hex');
+        room = {
+          hostToken,
+          enabled: true,
+          micEnabled: true,
+          disabledMessage: DEFAULT_DISABLED_MESSAGE,
+          sliders: defaultSliders(),
+          clips: [],
+          nextClipNum: 1,
+          clients: new Map(),
+          cleanupTimer: null,
+        };
+        rooms.set(roomId, room);
+        role = 'host';
+        issuedToken = hostToken;
+      } else {
+        room = {
+          hostToken: null,
+          enabled: false,
+          micEnabled: false,
+          disabledMessage: 'Waiting for host to start the session…',
+          sliders: [],
+          clips: [],
+          nextClipNum: 1,
+          clients: new Map(),
+          cleanupTimer: null,
+        };
+        rooms.set(roomId, room);
+        role = 'guest';
+      }
+    } else {
+      if (room.cleanupTimer) {
+        clearTimeout(room.cleanupTimer);
+        room.cleanupTimer = null;
+      }
+
+      if (room.hostToken && providedToken && tokensEqual(providedToken, room.hostToken)) {
+        role = 'host';
+        issuedToken = room.hostToken;
+      } else if (!room.hostToken && action === 'create') {
+        const hostToken = providedToken || crypto.randomBytes(18).toString('hex');
+        room.hostToken = hostToken;
+        room.enabled = true;
+        room.micEnabled = true;
+        room.disabledMessage = DEFAULT_DISABLED_MESSAGE;
+        if (room.sliders.length === 0) {
+          room.sliders = defaultSliders();
+        }
+        role = 'host';
+        issuedToken = hostToken;
+        broadcastEnabled(room);
+        broadcastMicEnabled(room);
+        broadcastConfig(room, '');
+      } else if (action === 'create') {
+        safeSend(ws, {
+          t: 'error',
+          code: 'ROOM_TAKEN',
+          message: 'That room already has a host. Pick a new room code or join as a guest.',
+        });
+        ws.close(1008, 'Room already hosted');
+        return;
+      } else {
+        role = 'guest';
+      }
+    }
+
+    if (room.clients.size >= MAX_PEERS_PER_ROOM) {
+      ws.close(1013, 'Room is full');
+      return;
+    }
+
+    const clientId = crypto.randomBytes(6).toString('hex');
+    /** @type {ClientEntry} */
+    const entry = {
+      id: clientId,
+      ws,
+      room: roomId,
+      role,
+      abletonReady: false,
+      alive: true,
+    };
+    room.clients.set(clientId, entry);
+
+    ws.on('pong', () => {
+      entry.alive = true;
+    });
+
+    const counts = getRoomCounts(room);
+    safeSend(ws, {
+      t: 'welcome',
+      clientId,
+      room: roomId,
+      role,
+      ...(role === 'host' ? { hostToken: issuedToken } : {}),
+      enabled: room.enabled,
+      micEnabled: room.micEnabled,
+      disabledMessage: room.disabledMessage,
+      ...counts,
+      hostOnline: counts.hosts > 0,
+      sliders: role === 'host' ? room.sliders : toPublicSliders(room.sliders),
+      ...(role === 'host' ? { clips: room.clips.map(toClipMeta) } : {}),
+    });
+    broadcastPresence(room);
+
+    ws.on('message', (data) => {
+      let msg;
+      try {
+        msg = JSON.parse(typeof data === 'string' ? data : data.toString('utf8'));
+      } catch {
+        return;
+      }
+      if (!msg || typeof msg !== 'object') return;
+
+      if (msg.t === 'ping') {
+        safeSend(ws, { t: 'pong', ts: typeof msg.ts === 'number' ? msg.ts : Date.now() });
+        return;
+      }
+
+      if (msg.t === 'hello') {
+        if (entry.role !== 'host') return;
+        const nextReady = Boolean(msg.abletonReady);
+        if (entry.abletonReady !== nextReady) {
+          entry.abletonReady = nextReady;
+          broadcastPresence(room);
+        }
+        return;
+      }
+
+      if (msg.t === 'config') {
+        if (entry.role !== 'host') return;
+        const nextSliders = sanitizeSliders(msg.sliders);
+        if (!nextSliders) return;
+        room.sliders = nextSliders;
+        broadcastConfig(room, clientId);
+        return;
+      }
+
+      if (msg.t === 'set_enabled') {
+        if (entry.role !== 'host') return;
+        room.enabled = Boolean(msg.enabled);
+        if (typeof msg.disabledMessage === 'string') {
+          const trimmed = msg.disabledMessage.trim().slice(0, 120);
+          room.disabledMessage = trimmed || DEFAULT_DISABLED_MESSAGE;
+        }
+        broadcastEnabled(room);
+        return;
+      }
+
+      if (msg.t === 'set_mic_enabled') {
+        if (entry.role !== 'host') return;
+        room.micEnabled = Boolean(msg.micEnabled);
+        broadcastMicEnabled(room);
+        return;
+      }
+
+      if (msg.t === 'delete_clip') {
+        if (entry.role !== 'host') return;
+        const clipId = typeof msg.clipId === 'string' ? msg.clipId : '';
+        const idx = room.clips.findIndex((c) => c.id === clipId);
+        if (idx >= 0) {
+          room.clips.splice(idx, 1);
+          broadcastToHosts(room, { t: 'clip_deleted', clipId });
+        }
+        return;
+      }
+
+      if (msg.t === 'clear_clips') {
+        if (entry.role !== 'host') return;
+        room.clips = [];
+        broadcastToHosts(room, { t: 'clips_cleared' });
+        return;
+      }
+
+      if (msg.t === 'cc') {
+        if (entry.role === 'guest' && !room.enabled) return;
+
+        const sliderId = typeof msg.sliderId === 'string' ? msg.sliderId.slice(0, 48) : '';
+        const slider = room.sliders.find((s) => s.id === sliderId);
+        if (!slider) return;
+
+        const value = clampInt(msg.value, 0, 127, slider.value);
+        slider.value = value;
+        const force = entry.role === 'host' && Boolean(msg.force);
+        broadcastCc(room, clientId, slider, value, force);
+      }
+    });
+
+    ws.on('close', () => {
+      room.clients.delete(clientId);
+      if (room.clients.size === 0) {
+        if (room.hostToken) {
+          room.cleanupTimer = setTimeout(() => {
+            if (room.clients.size === 0) {
+              rooms.delete(roomId);
+            }
+          }, EMPTY_ROOM_GRACE_MS);
+        } else {
+          rooms.delete(roomId);
+        }
+      } else {
+        broadcastPresence(room);
+      }
+    });
+
+    ws.on('error', () => {
+      // Handled by close
+    });
+  });
+
+  const heartbeat = setInterval(() => {
+    for (const room of rooms.values()) {
+      for (const c of room.clients.values()) {
+        if (!c.alive) {
+          c.ws.terminate();
+          continue;
+        }
+        c.alive = false;
+        c.ws.ping();
+      }
+    }
+  }, 25_000);
+
+  wss.on('close', () => {
+    clearInterval(heartbeat);
+    for (const room of rooms.values()) {
+      if (room.cleanupTimer) clearTimeout(room.cleanupTimer);
+    }
+  });
+
+  return { httpServer, wss };
+}
