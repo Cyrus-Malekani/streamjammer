@@ -1,3 +1,4 @@
+import { ROOM_PREFIX } from '../config';
 export interface HostSliderState {
   id: string;
   name: string;
@@ -77,7 +78,7 @@ export function generateRoomCode(): string {
   for (const b of bytes) {
     suffix += alphabet[b % alphabet.length];
   }
-  return `korpi-${suffix}`;
+  return `${ROOM_PREFIX}-${suffix}`;
 }
 
 export function resolveAppBasePath(): string {

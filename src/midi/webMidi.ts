@@ -118,9 +118,9 @@ export class WebMidiController {
     if (this.selectedOutputId && outputs.some((o) => o.id === this.selectedOutputId)) {
       return;
     }
-    // Prefer common virtual MIDI buses used with Ableton Live (IAC Driver / loopMIDI / Korpikorv)
+    // Prefer common virtual MIDI buses used with Ableton Live (IAC Driver / loopMIDI / streamjammer)
     const preferred = outputs.find((o) =>
-      /iac|loopmidi|virtual|ableton|korpikorv/i.test(o.name),
+      /iac|loopmidi|virtual|ableton|streamjammer/i.test(o.name),
     );
     this.selectedOutputId = preferred?.id ?? outputs[0]?.id ?? null;
   }

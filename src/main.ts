@@ -1,4 +1,5 @@
 import './styles.css';
+import { APP_NAME, MAX_CLIP_SECONDS, PAUSED_MESSAGE, ROOM_PREFIX } from './config';
 import {
   ALL_CC_INFOS,
   SAFE_UNDEFINED_CCS,
@@ -19,7 +20,6 @@ import {
   type VoiceClipMeta,
 } from './midi/relayClient';
 import {
-  MAX_CLIP_SECONDS,
   MicWavRecorder,
   type RecordedWavClip,
 } from './audio/wavRecorder';
@@ -55,8 +55,8 @@ interface WindowWithDirPicker extends Window {
   showDirectoryPicker?: (options?: { mode?: 'read' | 'readwrite' }) => Promise<FsDirectoryHandle>;
 }
 
-const HOST_TOKENS_KEY = 'korpikorv_host_tokens_v1';
-const HOST_SLIDERS_KEY = 'korpikorv_host_sliders_v1';
+const HOST_TOKENS_KEY = 'streamjammer_host_tokens_v1';
+const HOST_SLIDERS_KEY = 'streamjammer_host_sliders_v1';
 
 const midi = new WebMidiController();
 let midiSnapshot: WebMidiSnapshot = midi.getSnapshot();
@@ -99,7 +99,7 @@ let relaySnapshot: RelaySnapshot = {
   hostToken: null,
   enabled: true,
   micEnabled: true,
-  disabledMessage: 'Paused — Eyes on the live stream!',
+  disabledMessage: PAUSED_MESSAGE,
   hostOnline: false,
   peers: 0,
   guests: 0,
@@ -271,7 +271,7 @@ async function uploadPendingDraft(labelInputId: string): Promise<void> {
       micStatusMessage =
         relaySnapshot.role === 'host'
           ? '✓ Saved to Voice Clips Inbox!'
-          : '✓ Sent to korpikorv!';
+          : `✓ Sent to ${APP_NAME}!`;
       micStatusKind = 'ok';
     }
   } catch {
@@ -942,7 +942,7 @@ function renderMicRecorderArea(): void {
                 ${activePlayingKey === 'draft' ? '■ Stop' : '▶ Preview'}
               </button>
               <button id="btn-draft-send" type="button" class="btn btn-primary" ${micUploading ? 'disabled' : ''}>
-                ${micUploading ? 'Sending…' : isHost ? '↑ Save to Inbox' : '↑ Send to korpikorv'}
+                ${micUploading ? 'Sending…' : isHost ? '↑ Save to Inbox' : `↑ Send to ${APP_NAME}`}
               </button>
               <button id="btn-draft-discard" type="button" class="btn" ${micUploading ? 'disabled' : ''}>
                 Discard
@@ -1235,7 +1235,7 @@ function updateGuestHeaderUi(): void {
   if (banner) {
     if (relaySnapshot.state === 'connected' && !relaySnapshot.enabled) {
       banner.style.display = 'block';
-      banner.textContent = relaySnapshot.disabledMessage || 'Paused — Eyes on the live stream!';
+      banner.textContent = relaySnapshot.disabledMessage || PAUSED_MESSAGE;
     } else {
       banner.style.display = 'none';
     }
@@ -1313,9 +1313,9 @@ function renderLobby(app: HTMLElement): void {
     <div class="shell">
       <header class="topbar">
         <div class="brand">
-          <img class="brand-icon" src="./icon.svg" alt="korpikorv icon" />
+          <img class="brand-icon" src="./icon.svg" alt="${APP_NAME} icon" />
           <div>
-            <h1>korpikorv MIDI</h1>
+            <h1>${APP_NAME}</h1>
             <p>Live Stream MIDI Sliders &amp; Voice Clips for Ableton Live</p>
           </div>
         </div>
@@ -1349,14 +1349,14 @@ function renderLobby(app: HTMLElement): void {
         <div class="lobby-card">
           <h2>Join a Jam Session</h2>
           <p>
-            Have a room code from korpikorv? Jump straight in to control the live sliders and send voice clips.
+            Have a room code from ${APP_NAME}? Jump straight in to control the live sliders and send voice clips.
           </p>
           <div class="lobby-form">
             <input
               id="guest-room-input"
               class="text-input"
               type="text"
-              placeholder="Enter room code (e.g. korpi-abc123)"
+              placeholder="Enter room code (e.g. ${ROOM_PREFIX}-abc123)"
               maxlength="48"
               autocomplete="off"
               spellcheck="false"
@@ -1396,10 +1396,10 @@ function renderHostView(app: HTMLElement): void {
     <div class="shell">
       <header class="topbar">
         <div class="brand">
-          <img class="brand-icon" src="./icon.svg" alt="korpikorv icon" />
+          <img class="brand-icon" src="./icon.svg" alt="${APP_NAME} icon" />
           <div>
             <div class="brand-title-row">
-              <h1>korpikorv MIDI</h1>
+              <h1>${APP_NAME}</h1>
               <span class="role-badge">Host</span>
             </div>
             <p>Live Stream MIDI Bridge &amp; Voice Clips Console</p>
@@ -1462,14 +1462,14 @@ function renderHostView(app: HTMLElement): void {
             <h3>1. Virtual MIDI Port</h3>
             <ul>
               <li><strong>macOS:</strong> Audio MIDI Setup → Show MIDI Studio → double-click <code>IAC Driver</code> → <em>Device is online</em>.</li>
-              <li><strong>Windows:</strong> Install free <code>loopMIDI</code> and add a port named <code>korpikorv</code>.</li>
+              <li><strong>Windows:</strong> Install free <code>loopMIDI</code> and add a port named <code>${APP_NAME}</code>.</li>
               <li>In Ableton Settings → <strong>Link, Tempo &amp; MIDI</strong>, enable <code>Track</code> &amp; <code>Remote</code> on that Input.</li>
             </ul>
           </div>
           <div class="guide-card">
             <h3>2. Instant Voice Clips in Ableton</h3>
             <ol>
-              <li>Pin a folder (e.g. <code>korpikorv-clips</code>) in Ableton’s <strong>Places</strong> sidebar.</li>
+              <li>Pin a folder (e.g. <code>${APP_NAME}-clips</code>) in Ableton’s <strong>Places</strong> sidebar.</li>
               <li>Click <strong>📁 Link Ableton Folder</strong> below and choose that same folder.</li>
               <li>Click <strong>→ Save to Folder</strong> (or enable <strong>Auto-Save</strong>) — <code>.wav</code> clips appear directly inside Ableton’s sidebar ready to drag onto a track!</li>
             </ol>
@@ -1588,9 +1588,9 @@ function renderGuestView(app: HTMLElement): void {
     <div class="shell guest-shell">
       <header class="topbar">
         <div class="brand">
-          <img class="brand-icon" src="./icon.svg" alt="korpikorv icon" />
+          <img class="brand-icon" src="./icon.svg" alt="${APP_NAME} icon" />
           <div>
-            <h1>korpikorv</h1>
+            <h1>${APP_NAME}</h1>
             <p>Live Jam Session · ${escapeHtml(relaySnapshot.room)}</p>
           </div>
         </div>

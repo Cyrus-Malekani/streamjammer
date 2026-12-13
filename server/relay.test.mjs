@@ -1,3 +1,4 @@
+import { readConfig } from './config.mjs';
 import { describe, expect, it } from 'vitest';
 import WebSocket from 'ws';
 import { createRelayServer } from './relay.mjs';
@@ -35,7 +36,7 @@ function makeTinyWavBuffer() {
   return buf;
 }
 
-describe('korpikorv Host/Guest WebSocket relay & WAV clips API', () => {
+describe('Host/Guest WebSocket relay & WAV clips API', () => {
   it('enforces host permissions, hides MIDI CCs from guests, and drops guest CC when disabled', async () => {
     const { httpServer } = createRelayServer();
     await new Promise((resolve) => httpServer.listen(0, '127.0.0.1', resolve));
@@ -115,7 +116,7 @@ describe('korpikorv Host/Guest WebSocket relay & WAV clips API', () => {
   });
 
   it('handles WAV voice clip uploads, host-only downloads, micEnabled lock, and deletion', async () => {
-    const { httpServer } = createRelayServer();
+    const { httpServer } = createRelayServer(readConfig({ BASE_PATH: '/jam' }));
     await new Promise((resolve) => httpServer.listen(0, '127.0.0.1', resolve));
     const addr = httpServer.address();
     const port = typeof addr === 'object' && addr ? addr.port : 0;
@@ -136,7 +137,7 @@ describe('korpikorv Host/Guest WebSocket relay & WAV clips API', () => {
 
       // 2. Guest uploads valid WAV -> 201 + host notified via WS
       const clipAddedP = nextMessage(host, (m) => m.t === 'clip_added');
-      const upRes = await fetch(`http://127.0.0.1:${port}/korpikorv/api/clips?room=mic-room`, {
+      const upRes = await fetch(`http://127.0.0.1:${port}/jam/api/clips?room=mic-room`, {
         method: 'POST',
         headers: {
           'Content-Type': 'audio/wav',
@@ -154,13 +155,13 @@ describe('korpikorv Host/Guest WebSocket relay & WAV clips API', () => {
 
       // 3. Unauthorized download fails (403)
       const unauthGet = await fetch(
-        `http://127.0.0.1:${port}/korpikorv/api/clips/${added.clip.id}?room=mic-room`,
+        `http://127.0.0.1:${port}/jam/api/clips/${added.clip.id}?room=mic-room`,
       );
       expect(unauthGet.status).toBe(403);
 
       // 4. Host download succeeds with exact WAV bytes
       const hostGet = await fetch(
-        `http://127.0.0.1:${port}/korpikorv/api/clips/${added.clip.id}?room=mic-room&token=${token}`,
+        `http://127.0.0.1:${port}/jam/api/clips/${added.clip.id}?room=mic-room&token=${token}`,
       );
       expect(hostGet.status).toBe(200);
       expect(hostGet.headers.get('content-type')).toBe('audio/wav');

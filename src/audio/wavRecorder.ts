@@ -1,4 +1,6 @@
-export const MAX_CLIP_SECONDS = 15;
+import { MAX_CLIP_SECONDS } from '../config';
+
+export { MAX_CLIP_SECONDS };
 export const TARGET_SAMPLE_RATE = 44100;
 
 export interface RecordedWavClip {

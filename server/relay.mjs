@@ -1,14 +1,10 @@
 import http from 'node:http';
 import crypto from 'node:crypto';
 import { WebSocketServer, WebSocket } from 'ws';
+import { readConfig } from './config.mjs';
 
-const MAX_ROOMS = 200;
-const MAX_PEERS_PER_ROOM = 64;
 const MAX_SLIDERS = 16;
-const MAX_CLIPS_PER_ROOM = 20;
-const MAX_CLIP_BYTES = Math.round(2.5 * 1024 * 1024); // 2.5 MB (~15s 16-bit 44.1kHz mono WAV is ~1.3 MB)
 const EMPTY_ROOM_GRACE_MS = 5 * 60 * 1000;
-const DEFAULT_DISABLED_MESSAGE = 'Paused — Eyes on the live stream!';
 
 /**
  * @typedef {{ id: string, name: string, channel: number, cc: number, value: number }} SyncedSlider
@@ -274,11 +270,23 @@ function sendJson(res, statusCode, payload) {
   res.end(JSON.stringify(payload));
 }
 
-export function createRelayServer() {
+export function createRelayServer(config = readConfig()) {
+  const {
+    basePath,
+    maxRooms: MAX_ROOMS,
+    maxPeers: MAX_PEERS_PER_ROOM,
+    maxClips: MAX_CLIPS_PER_ROOM,
+    maxClipBytes: MAX_CLIP_BYTES,
+    pausedMessage: DEFAULT_DISABLED_MESSAGE,
+  } = config;
+
   const httpServer = http.createServer(async (req, res) => {
     const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
-    // Strip optional /korpikorv prefix so both local Vite (/api/...) and nginx (/korpikorv/api/...) work identically
-    const normalizedPath = url.pathname.replace(/^\/korpikorv(?=\/)/, '');
+    // Strip BASE_PATH so /api/... (dev) and <base>/api/... (nginx) work identically
+    const normalizedPath =
+      basePath && url.pathname.startsWith(`${basePath}/`)
+        ? url.pathname.slice(basePath.length)
+        : url.pathname;
 
     if (normalizedPath === '/health') {
       let clientCount = 0;
@@ -314,7 +322,7 @@ export function createRelayServer() {
       } catch (err) {
         const status = err && typeof err === 'object' && 'statusCode' in err ? err.statusCode : 400;
         sendJson(res, Number(status) || 400, {
-          error: status === 413 ? 'Clip exceeds maximum allowed size (2.5 MB).' : 'Upload failed.',
+          error: status === 413 ? 'Clip exceeds maximum allowed size.' : 'Upload failed.',
         });
         return;
       }

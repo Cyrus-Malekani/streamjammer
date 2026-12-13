@@ -7,11 +7,11 @@
 **Let your stream play your Ableton set.**<br>
 Live MIDI sliders and voice clips from any phone, straight into Ableton Live.
 
-![Node 20+](https://img.shields.io/badge/node-20%2B-339933?logo=nodedotjs&logoColor=white)
+![Node 20+](https://img.shields.io/badge/node-20.12%2B-339933?logo=nodedotjs&logoColor=white)
 ![TypeScript](https://img.shields.io/badge/TypeScript-5-3178c6?logo=typescript&logoColor=white)
 ![Web MIDI](https://img.shields.io/badge/Web-MIDI-ea580c)
 
-[Live demo](https://cyrus.nu/korpikorv/) · [Install](#install) · [Use](#use) · [VPS setup](#vps-setup)
+[Install](#install) · [Use](#use) · [Deploy](#deploy) · [Configure](#configure)
 
 </div>
 
@@ -24,15 +24,13 @@ Live MIDI sliders and voice clips from any phone, straight into Ableton Live.
 | 🔗 **One link** | Guests join by URL, no account or install |
 | ⏸️ **Kill switch** | Lock every guest screen with one click |
 
-The app calls itself **korpikorv** in the UI.
-
 ```
 guest browser ──WebSocket──▶ relay ──WebSocket──▶ host browser ──Web MIDI──▶ Ableton
 ```
 
 ## Install
 
-Needs **Node 20+** and, for the host, **Chrome, Edge or Brave**.
+Needs **Node 20.12+** and, for the host, **Chrome, Edge or Brave**.
 
 ```bash
 git clone \
@@ -70,117 +68,53 @@ npm run dev                 # app on http://localhost:5173
 **Guests** open the link, move the sliders and, if the host enables the
 mic, record clips.
 
-## VPS setup
+## Deploy
 
-For Debian or Ubuntu, serving at `https://example.com/korpikorv/`.
-Replace `example.com` with your domain, pointed at the server.
+On a Debian or Ubuntu VPS with your domain pointed at it:
+
+```bash
+git clone \
+  https://github.com/Cyrus-Malekani/streamjammer.git
+cd streamjammer
+cp config.example.env config.env
+nano config.env              # set DOMAIN and EMAIL
+sudo ./deploy/install.sh
+```
+
+The script installs nginx, certbot and Node if needed, builds the app,
+runs the relay as a systemd service and gets an HTTPS certificate.
+
+**Update** or apply new settings (this clears open rooms):
+
+```bash
+git pull && sudo ./deploy/install.sh
+```
+
+**Already serving that domain?** Set `NGINX_SITE="0"` and add the
+`include` line the script prints to your existing `server` block.
 
 > HTTPS is required: browsers block MIDI and the mic on plain HTTP.
 
-**1. Packages** (also install Node 20+, available at `/usr/bin/node`)
+## Configure
 
-```bash
-sudo apt update
-sudo apt install -y git nginx certbot python3-certbot-nginx
-```
+Everything lives in `config.env`, also used by local development.
+See [config.example.env](config.example.env).
 
-**2. Build**
-
-```bash
-sudo git clone \
-  https://github.com/Cyrus-Malekani/streamjammer.git \
-  /opt/streamjammer
-sudo chown -R "$USER" /opt/streamjammer
-cd /opt/streamjammer
-npm ci && npm run build
-npm ci --omit=dev --prefix server
-sudo mkdir -p /var/www/korpikorv
-sudo cp -r dist/. /var/www/korpikorv/
-```
-
-**3. Relay service** in `/etc/systemd/system/streamjammer.service`
-
-```ini
-[Unit]
-Description=streamjammer relay
-After=network.target
-
-[Service]
-WorkingDirectory=/opt/streamjammer/server
-ExecStart=/usr/bin/node start.mjs
-Environment=HOST=127.0.0.1 PORT=8787
-DynamicUser=yes
-Restart=always
-
-[Install]
-WantedBy=multi-user.target
-```
-
-```bash
-sudo systemctl daemon-reload
-sudo systemctl enable --now streamjammer
-curl http://127.0.0.1:8787/health
-```
-
-**4. nginx** in `/etc/nginx/sites-available/streamjammer`
-
-```nginx
-server {
-    listen 80;
-    server_name example.com;
-
-    location = /korpikorv { return 301 /korpikorv/; }
-
-    location /korpikorv/ {
-        root /var/www;
-        index index.html;
-    }
-
-    location = /korpikorv/ws {
-        proxy_pass http://127.0.0.1:8787;
-        proxy_http_version 1.1;
-        proxy_set_header Upgrade $http_upgrade;
-        proxy_set_header Connection "upgrade";
-        proxy_set_header Host $host;
-        access_log off;          # URLs carry the host token
-    }
-
-    location /korpikorv/api/ {
-        proxy_pass http://127.0.0.1:8787;
-        proxy_set_header Host $host;
-        client_max_body_size 3m; # voice clips
-        access_log off;
-    }
-}
-```
-
-**5. Enable and get a certificate**
-
-```bash
-sudo ln -s /etc/nginx/sites-available/streamjammer \
-  /etc/nginx/sites-enabled/
-sudo nginx -t && sudo systemctl reload nginx
-sudo certbot --nginx -d example.com
-```
-
-**Update later**
-
-```bash
-cd /opt/streamjammer && git pull
-npm ci && npm run build
-npm ci --omit=dev --prefix server
-sudo cp -r dist/. /var/www/korpikorv/
-sudo systemctl restart streamjammer
-```
+| Setting | Default | Meaning |
+|---|---|---|
+| `DOMAIN`, `EMAIL` | | Server name and certificate contact |
+| `BASE_PATH` | root | Serve under a path such as `/jam` |
+| `APP_NAME` | `streamjammer` | Name shown in the app |
+| `ROOM_PREFIX` | `jam` | Start of generated room codes |
+| `PAUSED_MESSAGE` | | Shown to guests while paused |
+| `MAX_CLIP_SECONDS` | `15` | Voice clip length, up to 60 |
+| `MAX_CLIPS`, `MAX_PEERS`, `MAX_ROOMS` | `20`, `64`, `200` | Limits |
 
 ## Good to know
 
 - Rooms and clips live in memory. A relay restart clears them.
-- Anyone who can reach the relay can create a room. Limits: 200 rooms,
-  64 peers and 20 clips per room, 2.5 MB per clip. On a small VPS, put
-  access control or rate limiting in front.
-- The relay serves the path prefix `/korpikorv` or the domain root.
-  Other prefixes need an nginx rewrite.
+- Anyone who can reach the relay can create a room, so keep the limits
+  low on a small VPS.
 
 ## Test
 
@@ -188,3 +122,5 @@ sudo systemctl restart streamjammer
 npm test          # Vitest
 npm run build     # type-check + production build
 ```
+
+GitHub Actions runs both, plus a full install on a fresh Ubuntu runner.

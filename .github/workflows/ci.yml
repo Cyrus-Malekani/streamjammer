@@ -1,0 +1,39 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npm ci --prefix server
+      - run: npm test
+      - run: npm run build
+
+  install:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: |
+          sed -e 's/^DOMAIN=.*/DOMAIN="localhost"/' \
+              -e 's/^BASE_PATH=.*/BASE_PATH="\/jam"/' \
+              -e 's/^TLS=.*/TLS="0"/' \
+              config.example.env > config.env
+      - name: Install twice (must be rerunnable)
+        run: |
+          sudo ./deploy/install.sh
+          sudo ./deploy/install.sh
+      - run: node deploy/smoke.mjs http://localhost/jam
+      - if: failure()
+        run: sudo journalctl -u streamjammer -u nginx --no-pager
