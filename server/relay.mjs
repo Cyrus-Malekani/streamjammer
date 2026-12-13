@@ -7,6 +7,8 @@ const MAX_SLIDERS = 16;
 const EMPTY_ROOM_GRACE_MS = 5 * 60 * 1000;
 const CLAIM_TTL_MS = 24 * 60 * 60 * 1000;
 const MAX_CLAIMS = 1000;
+const WS_PROTOCOL = 'streamjammer';
+const WS_TOKEN_PREFIX = 'token.';
 
 /**
  * @typedef {{ id: string, name: string, channel: number, cc: number, value: number }} SyncedSlider
@@ -19,6 +21,7 @@ const MAX_CLAIMS = 1000;
  *   peaks: number[],
  *   fromRole: 'host' | 'guest',
  *   createdAt: number,
+ *   downloadKey: string,
  *   wavBuffer: Buffer
  * }} StoredClip
  * @typedef {{
@@ -113,6 +116,13 @@ function tokensEqual(a, b) {
   return crypto.timingSafeEqual(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'));
 }
 
+/** The host token travels as a second subprotocol, so it never appears in a URL. */
+function tokenFromProtocols(header) {
+  const offered = String(header || '').split(',').map((p) => p.trim());
+  const match = offered.find((p) => p.startsWith(WS_TOKEN_PREFIX));
+  return sanitizeToken(match?.slice(WS_TOKEN_PREFIX.length));
+}
+
 function sanitizeSliders(raw) {
   if (!Array.isArray(raw) || raw.length === 0) return null;
   return raw.slice(0, MAX_SLIDERS).map((s, idx) => ({
@@ -174,6 +184,11 @@ function toClipMeta(clip) {
     fromRole: clip.fromRole,
     createdAt: clip.createdAt,
   };
+}
+
+/** Hosts also get the key that downloads the clip. */
+function toHostClipMeta(clip) {
+  return { ...toClipMeta(clip), key: clip.downloadKey };
 }
 
 function toPublicSliders(sliders) {
@@ -361,10 +376,10 @@ export function createRelayServer(config = readConfig()) {
       return;
     }
 
-    // POST /api/clips?room=<code>[&token=<hostToken>] -> Upload 16-bit WAV voice clip
+    // POST /api/clips?room=<code> [X-Host-Token: <hostToken>] -> Upload 16-bit WAV voice clip
     if (req.method === 'POST' && normalizedPath === '/api/clips') {
       const roomId = sanitizeRoomId(url.searchParams.get('room') || '');
-      const token = sanitizeToken(url.searchParams.get('token') || '');
+      const token = sanitizeToken(req.headers['x-host-token']);
       const room = roomId ? rooms.get(roomId) : null;
 
       if (!room || !room.hostToken) {
@@ -422,6 +437,7 @@ export function createRelayServer(config = readConfig()) {
         peaks,
         fromRole: isHost ? 'host' : 'guest',
         createdAt: Date.now(),
+        downloadKey: crypto.randomBytes(18).toString('hex'),
         wavBuffer,
       };
 
@@ -433,28 +449,25 @@ export function createRelayServer(config = readConfig()) {
         }
       }
 
-      const meta = toClipMeta(clip);
-      broadcastToHosts(room, { t: 'clip_added', clip: meta });
-      sendJson(res, 201, { ok: true, clip: meta });
+      broadcastToHosts(room, { t: 'clip_added', clip: toHostClipMeta(clip) });
+      sendJson(res, 201, { ok: true, clip: isHost ? toHostClipMeta(clip) : toClipMeta(clip) });
       return;
     }
 
-    // GET /api/clips/:clipId?room=<code>&token=<hostToken>[&download=1] -> Download/Play WAV (Host only)
+    // GET /api/clips/:clipId?room=<code>&key=<clipKey>[&download=1] -> Download/Play WAV (Host only)
     const clipMatch = normalizedPath.match(/^\/api\/clips\/([a-f0-9]{12})$/);
     if (req.method === 'GET' && clipMatch) {
       const clipId = clipMatch[1];
       const roomId = sanitizeRoomId(url.searchParams.get('room') || '');
-      const token = sanitizeToken(url.searchParams.get('token') || '');
-      const room = roomId ? rooms.get(roomId) : null;
+      const key = sanitizeToken(url.searchParams.get('key') || '');
+      const clip = rooms.get(roomId)?.clips.find((c) => c.id === clipId);
 
-      if (!room || !room.hostToken || !token || !tokensEqual(token, room.hostToken)) {
-        sendJson(res, 403, { error: 'Host authorization required.' });
+      if (key && !clip) {
+        sendJson(res, 404, { error: 'Clip not found.' });
         return;
       }
-
-      const clip = room.clips.find((c) => c.id === clipId);
-      if (!clip) {
-        sendJson(res, 404, { error: 'Clip not found.' });
+      if (!key || !tokensEqual(key, clip.downloadKey)) {
+        sendJson(res, 403, { error: 'Host authorization required.' });
         return;
       }
 
@@ -476,6 +489,8 @@ export function createRelayServer(config = readConfig()) {
   const wss = new WebSocketServer({
     server: httpServer,
     maxPayload: 16 * 1024,
+    // Select only the app protocol, so the token one is never echoed back.
+    handleProtocols: (protocols) => (protocols.has(WS_PROTOCOL) ? WS_PROTOCOL : false),
   });
 
   wss.on('connection', (ws, req) => {
@@ -491,7 +506,7 @@ export function createRelayServer(config = readConfig()) {
     }
     const roomId = sanitizeRoomId(url.searchParams.get('room') || '');
     const action = url.searchParams.get('action') || 'join';
-    const providedToken = sanitizeToken(url.searchParams.get('token') || '');
+    const providedToken = tokenFromProtocols(req.headers['sec-websocket-protocol']);
 
     if (!roomId) {
       ws.close(1008, 'Missing or invalid room code');
@@ -615,7 +630,7 @@ export function createRelayServer(config = readConfig()) {
       ...counts,
       hostOnline: counts.hosts > 0,
       sliders: role === 'host' ? room.sliders : toPublicSliders(room.sliders),
-      ...(role === 'host' ? { clips: room.clips.map(toClipMeta) } : {}),
+      ...(role === 'host' ? { clips: room.clips.map(toHostClipMeta) } : {}),
     });
     broadcastPresence(room);
 

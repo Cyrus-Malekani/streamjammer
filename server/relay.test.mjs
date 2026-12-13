@@ -163,7 +163,7 @@ describe('Host/Guest WebSocket relay & WAV clips API', () => {
 
       // 4. Host download succeeds with exact WAV bytes
       const hostGet = await fetch(
-        `http://127.0.0.1:${port}/jam/api/clips/${added.clip.id}?room=mic-room&token=${token}`,
+        `http://127.0.0.1:${port}/jam/api/clips/${added.clip.id}?room=mic-room&key=${added.clip.key}`,
       );
       expect(hostGet.status).toBe(200);
       expect(hostGet.headers.get('content-type')).toBe('audio/wav');
@@ -181,14 +181,11 @@ describe('Host/Guest WebSocket relay & WAV clips API', () => {
       });
       expect(blockedGuestUp.status).toBe(403);
 
-      const hostUp = await fetch(
-        `http://127.0.0.1:${port}/api/clips?room=mic-room&token=${token}`,
-        {
-          method: 'POST',
-          headers: { 'X-Clip-Label': 'Host Take' },
-          body: wav,
-        },
-      );
+      const hostUp = await fetch(`http://127.0.0.1:${port}/api/clips?room=mic-room`, {
+        method: 'POST',
+        headers: { 'X-Clip-Label': 'Host Take', 'X-Host-Token': token },
+        body: wav,
+      });
       expect(hostUp.status).toBe(201);
 
       // 6. Host deletes clip -> clip_deleted broadcast and 404 on subsequent fetch
@@ -197,7 +194,7 @@ describe('Host/Guest WebSocket relay & WAV clips API', () => {
       await delP;
 
       const afterDel = await fetch(
-        `http://127.0.0.1:${port}/api/clips/${added.clip.id}?room=mic-room&token=${token}`,
+        `http://127.0.0.1:${port}/api/clips/${added.clip.id}?room=mic-room&key=${added.clip.key}`,
       );
       expect(afterDel.status).toBe(404);
 
@@ -293,8 +290,10 @@ describe('Relay crash resistance', () => {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-async function connect(relay, query) {
-  const ws = new WebSocket(`${relay.ws}?${query}`);
+const protocolsFor = (token) => (token ? ['streamjammer', `token.${token}`] : []);
+
+async function connect(relay, query, token) {
+  const ws = new WebSocket(`${relay.ws}?${query}`, protocolsFor(token));
   const welcome = await nextMessage(ws, (m) => m.t === 'welcome');
   return { ws, welcome };
 }
@@ -305,9 +304,9 @@ async function disconnect(ws) {
   await sleep(10); // let the relay process the close
 }
 
-function closeCode(relay, query) {
+function closeCode(relay, query, token) {
   return new Promise((resolve) => {
-    const ws = new WebSocket(`${relay.ws}?${query}`);
+    const ws = new WebSocket(`${relay.ws}?${query}`, protocolsFor(token));
     ws.on('close', resolve);
     ws.on('message', (raw) => JSON.parse(String(raw)).t === 'welcome' && resolve('accepted'));
   });
@@ -412,7 +411,7 @@ describe('Claimed room codes', () => {
     try {
       const token = await abandonRoom(relay, 'claimed-room');
       expect(await closeCode(relay, 'room=claimed-room&action=create')).toBe(1008);
-      const back = await connect(relay, `room=claimed-room&action=create&token=${token}`);
+      const back = await connect(relay, 'room=claimed-room&action=create', token);
       expect(back.welcome.role).toBe('host');
       expect(back.welcome.enabled).toBe(true);
       back.ws.close();
@@ -428,7 +427,7 @@ describe('Claimed room codes', () => {
       const guest = await connect(relay, 'room=guest-first&action=join');
       expect(await closeCode(relay, 'room=guest-first&action=create')).toBe(1008);
       const enabled = nextMessage(guest.ws, (m) => m.t === 'enabled');
-      const back = await connect(relay, `room=guest-first&action=create&token=${token}`);
+      const back = await connect(relay, 'room=guest-first&action=create', token);
       expect(back.welcome.role).toBe('host');
       expect(back.welcome.enabled).toBe(true);
       expect(back.welcome.micEnabled).toBe(true);
@@ -462,5 +461,73 @@ describe('Claimed room codes', () => {
     expect(claims.get('two')).toBeNull();
     expect(claims.get('one')).toBe('aa');
     expect(claims.get('three')).toBe('cc');
+  });
+});
+
+describe('Host token stays out of URLs', () => {
+  it('accepts the token as a subprotocol, never echoes it, ignores it in the query', async () => {
+    const relay = await startRelay();
+    try {
+      const host = await connect(relay, 'room=proto-room&action=create');
+      const token = host.welcome.hostToken;
+
+      const again = await connect(relay, 'room=proto-room&action=join', token);
+      expect(again.welcome.role).toBe('host');
+      expect(again.ws.protocol).toBe('streamjammer');
+
+      const query = await connect(relay, `room=proto-room&action=join&token=${token}`);
+      expect(query.welcome.role).toBe('guest');
+
+      // Offering only a token must not make the relay select (and echo) it.
+      const lone = new WebSocket(`${relay.ws}?room=proto-room`, [`token.${token}`]);
+      const outcome = await new Promise((resolve) => {
+        lone.on('upgrade', (res) => resolve(res.headers['sec-websocket-protocol'] ?? 'none'));
+        lone.on('error', () => {});
+      });
+      expect(outcome).toBe('none');
+    } finally {
+      await relay.close();
+    }
+  });
+
+  it('serves clips by their own key, which only hosts receive', async () => {
+    const relay = await startRelay();
+    try {
+      const host = await connect(relay, 'room=key-room&action=create');
+      const token = host.welcome.hostToken;
+      const upload = async (headers, query = '') => {
+        const res = await fetch(`${relay.http}/api/clips?room=key-room${query}`, {
+          method: 'POST',
+          headers,
+          body: makeTinyWavBuffer(),
+        });
+        expect(res.status).toBe(201);
+        return (await res.json()).clip;
+      };
+
+      const added = nextMessage(host.ws, (m) => m.t === 'clip_added');
+      const guestReply = await upload({});
+      const first = (await added).clip;
+      expect(guestReply.key).toBeUndefined();
+      expect(first.key).toMatch(/^[a-f0-9]{36}$/);
+
+      const second = await upload({ 'X-Host-Token': token });
+      expect(second.fromRole).toBe('host');
+      expect(second.key).toMatch(/^[a-f0-9]{36}$/);
+      expect(second.key).not.toBe(first.key);
+      expect((await upload({}, `&token=${token}`)).fromRole).toBe('guest');
+
+      const get = async (query) =>
+        (await fetch(`${relay.http}/api/clips/${first.id}?room=key-room${query}`)).status;
+      expect(await get(`&key=${first.key}`)).toBe(200);
+      expect(await get(`&key=${second.key}`)).toBe(403);
+      expect(await get(`&token=${token}`)).toBe(403);
+      expect(await get('')).toBe(403);
+
+      const rejoined = await connect(relay, 'room=key-room&action=join', token);
+      expect(rejoined.welcome.clips[0].key).toBe(first.key);
+    } finally {
+      await relay.close();
+    }
   });
 });

@@ -22,6 +22,8 @@ export interface VoiceClipMeta {
   peaks: number[];
   fromRole: 'host' | 'guest';
   createdAt: number;
+  /** Downloads this clip. The relay sends it to hosts only. */
+  key: string;
 }
 
 export type ClientRole = 'host' | 'guest' | null;
@@ -90,30 +92,32 @@ export function resolveAppBasePath(): string {
   return dir;
 }
 
-export function resolveRelayWsUrl(
-  room: string,
-  action: 'create' | 'join',
-  token?: string | null,
-): string {
+export function resolveRelayWsUrl(room: string, action: 'create' | 'join'): string {
   const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
   const params = new URLSearchParams({ room, action });
-  if (token) params.set('token', token);
   return `${proto}//${window.location.host}${resolveAppBasePath()}ws?${params.toString()}`;
 }
 
-export function resolveClipUploadUrl(room: string, hostToken?: string | null): string {
+/** The host token goes in a subprotocol, not in the URL. */
+export function resolveRelayProtocols(token?: string | null): string[] {
+  const protocols = ['streamjammer'];
+  // Anything but hex is not a relay token and could make `new WebSocket` throw.
+  if (token && /^[a-f0-9]{1,64}$/i.test(token)) protocols.push(`token.${token}`);
+  return protocols;
+}
+
+export function resolveClipUploadUrl(room: string): string {
   const params = new URLSearchParams({ room });
-  if (hostToken) params.set('token', hostToken);
   return `${window.location.origin}${resolveAppBasePath()}api/clips?${params.toString()}`;
 }
 
 export function resolveClipFileUrl(
   clipId: string,
   room: string,
-  hostToken: string,
+  key: string,
   download = false,
 ): string {
-  const params = new URLSearchParams({ room, token: hostToken });
+  const params = new URLSearchParams({ room, key });
   if (download) params.set('download', '1');
   return `${window.location.origin}${resolveAppBasePath()}api/clips/${clipId}?${params.toString()}`;
 }
@@ -181,8 +185,8 @@ export class RelayClient {
     };
     this.emit();
 
-    const url = resolveRelayWsUrl(room, action, this.connectToken);
-    const ws = new WebSocket(url);
+    const url = resolveRelayWsUrl(room, action);
+    const ws = new WebSocket(url, resolveRelayProtocols(this.connectToken));
     this.ws = ws;
 
     ws.addEventListener('open', () => {
