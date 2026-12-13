@@ -39,5 +39,7 @@ jobs:
           curl -4fsS -o /dev/null http://localhost/jam/
           curl -6fsS -o /dev/null http://localhost/jam/
           node deploy/smoke.mjs http://localhost/jam
+      - name: An idle connection stays open through nginx
+        run: node deploy/idle.mjs http://localhost/jam
       - if: failure()
         run: sudo journalctl -u streamjammer -u nginx --no-pager
