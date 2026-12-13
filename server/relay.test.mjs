@@ -590,3 +590,48 @@ describe('Host token stays out of URLs', () => {
     }
   });
 });
+
+describe('Total stored-clip limit', () => {
+  const size = makeTinyWavBuffer().length;
+  const upload = async (relay, room) =>
+    fetch(`${relay.http}/api/clips?room=${room}`, { method: 'POST', body: makeTinyWavBuffer() });
+  const stored = async (relay) => (await (await fetch(`${relay.http}/health`)).json()).clipBytes;
+
+  it('refuses clips beyond the limit until some are deleted', async () => {
+    const relay = await startRelay({ maxTotalClipBytes: 2 * size });
+    try {
+      const a = await connect(relay, 'room=total-a&action=create');
+      const b = await connect(relay, 'room=total-b&action=create');
+      expect((await upload(relay, 'total-a')).status).toBe(201);
+      expect((await upload(relay, 'total-b')).status).toBe(201);
+      const full = await upload(relay, 'total-b');
+      expect(full.status).toBe(507);
+      expect((await full.json()).error).toMatch(/full/);
+      expect(await stored(relay)).toBe(2 * size);
+
+      const cleared = nextMessage(a.ws, (m) => m.t === 'clips_cleared');
+      a.ws.send(JSON.stringify({ t: 'clear_clips' }));
+      await cleared;
+      expect((await upload(relay, 'total-b')).status).toBe(201);
+    } finally {
+      await relay.close();
+    }
+  });
+
+  it('lets a full room replace its own oldest clip at the limit', async () => {
+    const relay = await startRelay({ maxClips: 1, maxTotalClipBytes: size });
+    try {
+      await connect(relay, 'room=total-full&action=create');
+      expect((await upload(relay, 'total-full')).status).toBe(201);
+      expect((await upload(relay, 'total-full')).status).toBe(201);
+      expect(await stored(relay)).toBe(size);
+    } finally {
+      await relay.close();
+    }
+  });
+
+  it('defaults to 200 MB and is configurable', () => {
+    expect(readConfig({}).maxTotalClipBytes).toBe(200 * 1024 * 1024);
+    expect(readConfig({ MAX_TOTAL_CLIP_MB: '64' }).maxTotalClipBytes).toBe(64 * 1024 * 1024);
+  });
+});

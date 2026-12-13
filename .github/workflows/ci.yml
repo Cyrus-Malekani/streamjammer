@@ -39,6 +39,8 @@ jobs:
           curl -4fsS -o /dev/null http://localhost/jam/
           curl -6fsS -o /dev/null http://localhost/jam/
           node deploy/smoke.mjs http://localhost/jam
+      - name: The relay has a memory ceiling
+        run: test "$(systemctl show streamjammer -p MemoryMax --value)" = 536870912
       - name: An idle connection stays open through nginx
         run: node deploy/idle.mjs http://localhost/jam
       - if: failure()
