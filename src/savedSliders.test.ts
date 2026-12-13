@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { readSavedSliders } from './savedSliders';
 
-const KEY = 'streamjammer_host_sliders_v1';
+const KEY = 'streamlivejam_host_sliders_v1';
 const storage = (items: Record<string, string>) => ({
   getItem: (key: string) => items[key] ?? null,
 });

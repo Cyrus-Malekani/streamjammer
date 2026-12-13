@@ -290,7 +290,7 @@ describe('Relay crash resistance', () => {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-const protocolsFor = (token) => (token ? ['streamjammer', `token.${token}`] : []);
+const protocolsFor = (token) => (token ? ['streamlivejam', `token.${token}`] : []);
 
 async function connect(relay, query, token) {
   const ws = new WebSocket(`${relay.ws}?${query}`, protocolsFor(token));
@@ -532,7 +532,7 @@ describe('Host token stays out of URLs', () => {
 
       const again = await connect(relay, 'room=proto-room&action=join', token);
       expect(again.welcome.role).toBe('host');
-      expect(again.ws.protocol).toBe('streamjammer');
+      expect(again.ws.protocol).toBe('streamlivejam');
 
       const query = await connect(relay, `room=proto-room&action=join&token=${token}`);
       expect(query.welcome.role).toBe('guest');

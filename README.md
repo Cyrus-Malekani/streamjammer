@@ -2,16 +2,18 @@
 
 <img src="public/icon.svg" width="72" height="72" alt="">
 
-# streamjammer
+# streamlivejam
 
 **Let your stream play your Ableton set.**<br>
 Live MIDI sliders and voice clips from any phone, straight into Ableton Live.
 
+[![CI](https://github.com/Cyrus-Malekani/streamlivejam/actions/workflows/ci.yml/badge.svg)](https://github.com/Cyrus-Malekani/streamlivejam/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![Node 20+](https://img.shields.io/badge/node-20.12%2B-339933?logo=nodedotjs&logoColor=white)
 ![TypeScript](https://img.shields.io/badge/TypeScript-5-3178c6?logo=typescript&logoColor=white)
 ![Web MIDI](https://img.shields.io/badge/Web-MIDI-ea580c)
 
-[Install](#install) · [Use](#use) · [Deploy](#deploy) · [Configure](#configure)
+[Install](#install) · [Use](#use) · [Deploy](#deploy) · [Configure](#configure) · [Contributing](#contributing)
 
 </div>
 
@@ -34,8 +36,8 @@ Needs **Node 20.12+** and, for the host, **Chrome, Edge or Brave**.
 
 ```bash
 git clone \
-  https://github.com/Cyrus-Malekani/streamjammer.git
-cd streamjammer
+  https://github.com/Cyrus-Malekani/streamlivejam.git
+cd streamlivejam
 npm install
 npm install --prefix server
 ```
@@ -54,9 +56,9 @@ npm run dev                 # app on http://localhost:5173
 
 **Host**
 
-1. Create a virtual MIDI port: **IAC Driver** (macOS) or
+1. Create a virtual MIDI port: **IAC Driver** (macOS),
    [loopMIDI](https://www.tobias-erichsen.de/software/loopmidi.html)
-   (Windows).
+   (Windows), or `snd-virmidi` / JACK (Linux).
 2. In Ableton's MIDI settings, enable `Track` and `Remote` for that port.
 3. Open the app, click **Create Live Room as Host** and pick the port
    under **MIDI Out**.
@@ -74,8 +76,8 @@ On a Debian or Ubuntu VPS with your domain pointed at it:
 
 ```bash
 git clone \
-  https://github.com/Cyrus-Malekani/streamjammer.git
-cd streamjammer
+  https://github.com/Cyrus-Malekani/streamlivejam.git
+cd streamlivejam
 cp config.example.env config.env
 nano config.env              # set DOMAIN and EMAIL
 sudo ./deploy/install.sh
@@ -104,7 +106,7 @@ See [config.example.env](config.example.env).
 |---|---|---|
 | `DOMAIN`, `EMAIL` | | Server name and certificate contact |
 | `BASE_PATH` | root | Serve under a path such as `/jam` |
-| `APP_NAME` | `streamjammer` | Name shown in the app |
+| `APP_NAME` | `streamlivejam` | Name shown in the app |
 | `ROOM_PREFIX` | `jam` | Start of generated room codes |
 | `PAUSED_MESSAGE` | | Shown to guests while paused |
 | `MAX_CLIP_SECONDS` | `15` | Voice clip length, up to 60 |
@@ -128,3 +130,15 @@ npm run build     # type-check + production build
 ```
 
 GitHub Actions runs both, plus a full install on a fresh Ubuntu runner.
+
+## Contributing
+
+Contributions are welcome! See [CONTRIBUTING.md](CONTRIBUTING.md) for local setup, repository layout, and pull request guidelines, and our [Code of Conduct](CODE_OF_CONDUCT.md).
+
+## Security
+
+Please report security vulnerabilities privately via [GitHub Security Advisories](https://github.com/Cyrus-Malekani/streamlivejam/security/advisories/new) instead of opening a public issue. See [SECURITY.md](SECURITY.md) for details.
+
+## License
+
+[MIT](LICENSE) © 2026 Cyrus Malekani

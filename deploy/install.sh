@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Install or update streamjammer on Debian/Ubuntu. Safe to rerun.
+# Install or update streamlivejam on Debian/Ubuntu. Safe to rerun.
 set -euo pipefail
 
 die() { echo "error: $*" >&2; exit 1; }
@@ -34,11 +34,11 @@ if [[ $TLS == 1 && $NGINX_SITE == 1 ]]; then
   [[ $DOMAIN != jam.example.com ]] || die "set DOMAIN"
 fi
 
-APP_DIR=/opt/streamjammer
-WEB_DIR=/var/www/streamjammer
-ENV_FILE=/etc/streamjammer.env
-SNIPPET=/etc/nginx/snippets/streamjammer.conf
-SITE=/etc/nginx/sites-available/streamjammer
+APP_DIR=/opt/streamlivejam
+WEB_DIR=/var/www/streamlivejam
+ENV_FILE=/etc/streamlivejam.env
+SNIPPET=/etc/nginx/snippets/streamlivejam.conf
+SITE=/etc/nginx/sites-available/streamlivejam
 export PATH="/usr/bin:$PATH"
 
 step "Packages"
@@ -93,9 +93,9 @@ echo 'HOST="127.0.0.1"' >>"$ENV_FILE"
 
 # Stored clips plus room for Node itself and uploads in flight.
 memory_max_mb=$((MAX_TOTAL_CLIP_MB + 312))
-cat >/etc/systemd/system/streamjammer.service <<UNIT
+cat >/etc/systemd/system/streamlivejam.service <<UNIT
 [Unit]
-Description=streamjammer relay
+Description=streamlivejam relay
 After=network.target
 
 [Service]
@@ -110,8 +110,8 @@ MemoryMax=${memory_max_mb}M
 WantedBy=multi-user.target
 UNIT
 systemctl daemon-reload
-systemctl enable --quiet streamjammer
-systemctl restart streamjammer
+systemctl enable --quiet streamlivejam
+systemctl restart streamlivejam
 
 step "nginx"
 clip_mb=$((MAX_CLIP_SECONDS * 88200 * 12 / 10 / 1048576 + 3))
@@ -154,7 +154,7 @@ server {
     include $SNIPPET;
 }
 NGINX
-  ln -sf "$SITE" /etc/nginx/sites-enabled/streamjammer
+  ln -sf "$SITE" /etc/nginx/sites-enabled/streamlivejam
 fi
 nginx -t
 systemctl enable --quiet nginx

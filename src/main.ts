@@ -56,8 +56,8 @@ interface WindowWithDirPicker extends Window {
   showDirectoryPicker?: (options?: { mode?: 'read' | 'readwrite' }) => Promise<FsDirectoryHandle>;
 }
 
-const HOST_TOKENS_KEY = 'streamjammer_host_tokens_v1';
-const HOST_SLIDERS_KEY = 'streamjammer_host_sliders_v1';
+const HOST_TOKENS_KEY = 'streamlivejam_host_tokens_v1';
+const HOST_SLIDERS_KEY = 'streamlivejam_host_sliders_v1';
 
 const midi = new WebMidiController();
 let midiSnapshot: WebMidiSnapshot = midi.getSnapshot();

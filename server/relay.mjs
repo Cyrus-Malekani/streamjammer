@@ -7,7 +7,7 @@ const MAX_SLIDERS = 16;
 const EMPTY_ROOM_GRACE_MS = 5 * 60 * 1000;
 const CLAIM_TTL_MS = 24 * 60 * 60 * 1000;
 const MAX_CLAIMS = 100_000;
-const WS_PROTOCOL = 'streamjammer';
+const WS_PROTOCOL = 'streamlivejam';
 const WS_TOKEN_PREFIX = 'token.';
 
 /**

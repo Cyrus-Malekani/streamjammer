@@ -8,7 +8,7 @@ export function readConfig(env = process.env) {
   const maxClipSeconds = int('MAX_CLIP_SECONDS', 15, 1, 60);
 
   return {
-    appName: text('APP_NAME', 'streamjammer').replace(/["'`&\\$]/g, ''),
+    appName: text('APP_NAME', 'streamlivejam').replace(/["'`&\\$]/g, ''),
     roomPrefix: text('ROOM_PREFIX', 'jam').toLowerCase().replace(/[^a-z0-9]/g, '') || 'jam',
     pausedMessage: text('PAUSED_MESSAGE', 'Paused — Eyes on the live stream!'),
     basePath: (env.BASE_PATH ?? '').replace(/\/+$/, ''),

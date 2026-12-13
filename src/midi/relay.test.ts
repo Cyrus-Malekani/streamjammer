@@ -42,15 +42,15 @@ describe('relayClient keeps the host token out of URLs', () => {
     const sockets = stubBrowser();
     new RelayClient(callbacks).connect('room', 'create', token);
     expect(sockets[0].url).toBe('wss://x.test/jam/ws?room=room&action=create');
-    expect(sockets[0].protocols).toEqual(['streamjammer', `token.${token}`]);
+    expect(sockets[0].protocols).toEqual(['streamlivejam', `token.${token}`]);
   });
 
   it('offers no token without a usable saved one', () => {
     const sockets = stubBrowser();
     new RelayClient(callbacks).connect('room', 'join');
     new RelayClient(callbacks).connect('room', 'create', 'not a token,');
-    expect(sockets[0].protocols).toEqual(['streamjammer']);
-    expect(sockets[1].protocols).toEqual(['streamjammer']);
+    expect(sockets[0].protocols).toEqual(['streamlivejam']);
+    expect(sockets[1].protocols).toEqual(['streamlivejam']);
   });
 
   it('builds clip URLs from the clip key', () => {

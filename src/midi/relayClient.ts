@@ -100,7 +100,7 @@ export function resolveRelayWsUrl(room: string, action: 'create' | 'join'): stri
 
 /** The host token goes in a subprotocol, not in the URL. */
 export function resolveRelayProtocols(token?: string | null): string[] {
-  const protocols = ['streamjammer'];
+  const protocols = ['streamlivejam'];
   // Anything but hex is not a relay token and could make `new WebSocket` throw.
   if (token && /^[a-f0-9]{1,64}$/i.test(token)) protocols.push(`token.${token}`);
   return protocols;

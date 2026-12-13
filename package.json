@@ -1,7 +1,27 @@
 {
-  "name": "streamjammer",
+  "name": "streamlivejam",
   "private": true,
   "version": "0.1.0",
+  "description": "Live MIDI sliders and voice clips from your audience into Ableton Live",
+  "license": "MIT",
+  "author": "Cyrus Malekani",
+  "homepage": "https://github.com/Cyrus-Malekani/streamlivejam#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Cyrus-Malekani/streamlivejam.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Cyrus-Malekani/streamlivejam/issues"
+  },
+  "keywords": [
+    "ableton-live",
+    "midi",
+    "web-midi",
+    "websocket",
+    "livestream",
+    "audio",
+    "self-hosted"
+  ],
   "type": "module",
   "scripts": {
     "dev": "vite",

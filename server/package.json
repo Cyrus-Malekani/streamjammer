@@ -1,7 +1,19 @@
 {
-  "name": "streamjammer-relay",
+  "name": "streamlivejam-relay",
   "private": true,
   "version": "0.1.0",
+  "description": "WebSocket and HTTP clip relay server for streamlivejam",
+  "license": "MIT",
+  "author": "Cyrus Malekani",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Cyrus-Malekani/streamlivejam.git",
+    "directory": "server"
+  },
+  "bugs": {
+    "url": "https://github.com/Cyrus-Malekani/streamlivejam/issues"
+  },
+  "engines": { "node": ">=20.12" },
   "type": "module",
   "scripts": {
     "start": "node start.mjs"
