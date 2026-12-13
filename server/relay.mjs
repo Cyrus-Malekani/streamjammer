@@ -5,6 +5,8 @@ import { readConfig } from './config.mjs';
 
 const MAX_SLIDERS = 16;
 const EMPTY_ROOM_GRACE_MS = 5 * 60 * 1000;
+const CLAIM_TTL_MS = 24 * 60 * 60 * 1000;
+const MAX_CLAIMS = 1000;
 
 /**
  * @typedef {{ id: string, name: string, channel: number, cc: number, value: number }} SyncedSlider
@@ -42,6 +44,49 @@ const EMPTY_ROOM_GRACE_MS = 5 * 60 * 1000;
 
 /** @type {Map<string, Room>} */
 const rooms = new Map();
+
+/**
+ * Remembers which token claimed a room code after the room itself is gone.
+ * In memory only, so a restart forgets all claims. Map order is least recently
+ * active first.
+ */
+export function createClaimRegistry({
+  ttlMs = CLAIM_TTL_MS,
+  max = MAX_CLAIMS,
+  now = Date.now,
+} = {}) {
+  /** @type {Map<string, { token: string, expiresAt: number }>} */
+  const claims = new Map();
+  const set = (roomId, token, expiresAt) => {
+    claims.delete(roomId);
+    claims.set(roomId, { token, expiresAt });
+    if (claims.size > max) claims.delete(claims.keys().next().value);
+  };
+
+  return {
+    get(roomId) {
+      const claim = claims.get(roomId);
+      if (!claim) return null;
+      if (now() >= claim.expiresAt) {
+        claims.delete(roomId);
+        return null;
+      }
+      return claim.token;
+    },
+    /** The room is in use: the claim cannot expire. */
+    active: (roomId, token) => set(roomId, token, Infinity),
+    /** The room emptied: the claim expires ttlMs from now. */
+    idle: (roomId, token) => set(roomId, token, now() + ttlMs),
+  };
+}
+
+const claims = createClaimRegistry();
+
+const ROOM_TAKEN_ERROR = {
+  t: 'error',
+  code: 'ROOM_TAKEN',
+  message: 'That room already has a host. Pick a new room code or join as a guest.',
+};
 
 export function sanitizeRoomId(raw) {
   if (typeof raw !== 'string') return '';
@@ -454,9 +499,21 @@ export function createRelayServer(config = readConfig()) {
     }
 
     let room = rooms.get(roomId);
+    // The token that owns this room code, even if the room was cleaned up since.
+    const ownerToken = room?.hostToken || claims.get(roomId);
+    const holdsToken = Boolean(
+      ownerToken && providedToken && tokensEqual(providedToken, ownerToken),
+    );
     /** @type {'host' | 'guest'} */
     let role = 'guest';
     let issuedToken = undefined;
+
+    // Turn connections away before touching any room or its cleanup timer.
+    if (ownerToken && !holdsToken && action === 'create') {
+      safeSend(ws, ROOM_TAKEN_ERROR);
+      ws.close(1008, 'Room already hosted');
+      return;
+    }
 
     if (!room) {
       if (rooms.size >= MAX_ROOMS) {
@@ -496,20 +553,6 @@ export function createRelayServer(config = readConfig()) {
         role = 'guest';
       }
     } else {
-      const holdsToken = Boolean(
-        room.hostToken && providedToken && tokensEqual(providedToken, room.hostToken),
-      );
-
-      // Turn connections away before touching the room or its cleanup timer.
-      if (room.hostToken && !holdsToken && action === 'create') {
-        safeSend(ws, {
-          t: 'error',
-          code: 'ROOM_TAKEN',
-          message: 'That room already has a host. Pick a new room code or join as a guest.',
-        });
-        ws.close(1008, 'Room already hosted');
-        return;
-      }
       if (room.clients.size >= MAX_PEERS_PER_ROOM) {
         ws.close(1013, 'Room is full');
         return;
@@ -519,7 +562,7 @@ export function createRelayServer(config = readConfig()) {
         room.cleanupTimer = null;
       }
 
-      if (holdsToken) {
+      if (room.hostToken && holdsToken) {
         role = 'host';
         issuedToken = room.hostToken;
       } else if (!room.hostToken && action === 'create') {
@@ -552,6 +595,8 @@ export function createRelayServer(config = readConfig()) {
       alive: true,
     };
     room.clients.set(clientId, entry);
+    const claimToken = room.hostToken || ownerToken;
+    if (claimToken) claims.active(roomId, claimToken);
 
     ws.on('pong', () => {
       entry.alive = true;
@@ -660,6 +705,8 @@ export function createRelayServer(config = readConfig()) {
     ws.on('close', () => {
       room.clients.delete(clientId);
       if (room.clients.size === 0) {
+        const claimToken = room.hostToken || claims.get(roomId);
+        if (claimToken) claims.idle(roomId, claimToken);
         if (room.hostToken) {
           room.cleanupTimer = setTimeout(() => {
             if (room.clients.size === 0) {

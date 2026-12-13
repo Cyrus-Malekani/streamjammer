@@ -113,6 +113,9 @@ See [config.example.env](config.example.env).
 ## Good to know
 
 - Rooms and clips live in memory. A relay restart clears them.
+- A hosted room code stays reserved for its host's browser until the
+  room has been empty for 24 hours (the last 1000 codes are remembered,
+  and a relay restart forgets them).
 - Anyone who can reach the relay can create a room, so keep the limits
   low on a small VPS.
 

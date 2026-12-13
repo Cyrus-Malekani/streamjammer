@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import http from 'node:http';
 import net from 'node:net';
 import WebSocket from 'ws';
-import { createRelayServer } from './relay.mjs';
+import { createClaimRegistry, createRelayServer } from './relay.mjs';
 
 function nextMessage(ws, predicate, timeoutMs = 2000) {
   return new Promise((resolve, reject) => {
@@ -306,7 +306,11 @@ async function disconnect(ws) {
 }
 
 function closeCode(relay, query) {
-  return new Promise((resolve) => new WebSocket(`${relay.ws}?${query}`).on('close', resolve));
+  return new Promise((resolve) => {
+    const ws = new WebSocket(`${relay.ws}?${query}`);
+    ws.on('close', resolve);
+    ws.on('message', (raw) => JSON.parse(String(raw)).t === 'welcome' && resolve('accepted'));
+  });
 }
 
 /** Start an upload, run `meanwhile` once the relay is waiting for the rest of the body. */
@@ -392,5 +396,71 @@ describe('Clip upload re-check', () => {
     } finally {
       await relay.close();
     }
+  });
+});
+
+describe('Claimed room codes', () => {
+  async function abandonRoom(relay, room) {
+    const host = await connect(relay, `room=${room}&action=create`);
+    await disconnect(host.ws);
+    await sleep(60);
+    return host.welcome.hostToken;
+  }
+
+  it('lets only the token holder reclaim a cleaned-up room', async () => {
+    const relay = await startRelay({ emptyRoomGraceMs: 20 });
+    try {
+      const token = await abandonRoom(relay, 'claimed-room');
+      expect(await closeCode(relay, 'room=claimed-room&action=create')).toBe(1008);
+      const back = await connect(relay, `room=claimed-room&action=create&token=${token}`);
+      expect(back.welcome.role).toBe('host');
+      expect(back.welcome.enabled).toBe(true);
+      back.ws.close();
+    } finally {
+      await relay.close();
+    }
+  });
+
+  it('keeps the claim when a guest recreates the room first', async () => {
+    const relay = await startRelay({ emptyRoomGraceMs: 20 });
+    try {
+      const token = await abandonRoom(relay, 'guest-first');
+      const guest = await connect(relay, 'room=guest-first&action=join');
+      expect(await closeCode(relay, 'room=guest-first&action=create')).toBe(1008);
+      const enabled = nextMessage(guest.ws, (m) => m.t === 'enabled');
+      const back = await connect(relay, `room=guest-first&action=create&token=${token}`);
+      expect(back.welcome.role).toBe('host');
+      expect(back.welcome.enabled).toBe(true);
+      expect(back.welcome.micEnabled).toBe(true);
+      expect(back.welcome.sliders).toHaveLength(1);
+      expect((await enabled).enabled).toBe(true);
+      guest.ws.close();
+      back.ws.close();
+    } finally {
+      await relay.close();
+    }
+  });
+
+  it('expires idle claims only, after the time limit', () => {
+    let time = 0;
+    const claims = createClaimRegistry({ ttlMs: 100, now: () => time });
+    claims.active('live', 'aa');
+    claims.idle('gone', 'bb');
+    time = 99;
+    expect(claims.get('gone')).toBe('bb');
+    time = 100;
+    expect(claims.get('gone')).toBeNull();
+    expect(claims.get('live')).toBe('aa');
+  });
+
+  it('drops the least recently active claim beyond the limit', () => {
+    const claims = createClaimRegistry({ max: 2 });
+    claims.idle('one', 'aa');
+    claims.idle('two', 'bb');
+    claims.idle('one', 'aa');
+    claims.idle('three', 'cc');
+    expect(claims.get('two')).toBeNull();
+    expect(claims.get('one')).toBe('aa');
+    expect(claims.get('three')).toBe('cc');
   });
 });
