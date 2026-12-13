@@ -2,7 +2,7 @@
 
 <img src="public/icon.svg" width="72" height="72" alt="">
 
-# ableton-crowd-console
+# streamjammer
 
 **Let your stream play your Ableton set.**<br>
 Live MIDI sliders and voice clips from any phone, straight into Ableton Live.
@@ -36,8 +36,8 @@ Needs **Node 20+** and, for the host, **Chrome, Edge or Brave**.
 
 ```bash
 git clone \
-  https://github.com/Cyrus-Malekani/ableton-crowd-console.git
-cd ableton-crowd-console
+  https://github.com/Cyrus-Malekani/streamjammer.git
+cd streamjammer
 npm install
 npm install --prefix server
 ```
@@ -88,25 +88,25 @@ sudo apt install -y git nginx certbot python3-certbot-nginx
 
 ```bash
 sudo git clone \
-  https://github.com/Cyrus-Malekani/ableton-crowd-console.git \
-  /opt/crowd-console
-sudo chown -R "$USER" /opt/crowd-console
-cd /opt/crowd-console
+  https://github.com/Cyrus-Malekani/streamjammer.git \
+  /opt/streamjammer
+sudo chown -R "$USER" /opt/streamjammer
+cd /opt/streamjammer
 npm ci && npm run build
 npm ci --omit=dev --prefix server
 sudo mkdir -p /var/www/korpikorv
 sudo cp -r dist/. /var/www/korpikorv/
 ```
 
-**3. Relay service** in `/etc/systemd/system/crowd-console.service`
+**3. Relay service** in `/etc/systemd/system/streamjammer.service`
 
 ```ini
 [Unit]
-Description=ableton-crowd-console relay
+Description=streamjammer relay
 After=network.target
 
 [Service]
-WorkingDirectory=/opt/crowd-console/server
+WorkingDirectory=/opt/streamjammer/server
 ExecStart=/usr/bin/node start.mjs
 Environment=HOST=127.0.0.1 PORT=8787
 DynamicUser=yes
@@ -118,11 +118,11 @@ WantedBy=multi-user.target
 
 ```bash
 sudo systemctl daemon-reload
-sudo systemctl enable --now crowd-console
+sudo systemctl enable --now streamjammer
 curl http://127.0.0.1:8787/health
 ```
 
-**4. nginx** in `/etc/nginx/sites-available/crowd-console`
+**4. nginx** in `/etc/nginx/sites-available/streamjammer`
 
 ```nginx
 server {
@@ -157,7 +157,7 @@ server {
 **5. Enable and get a certificate**
 
 ```bash
-sudo ln -s /etc/nginx/sites-available/crowd-console \
+sudo ln -s /etc/nginx/sites-available/streamjammer \
   /etc/nginx/sites-enabled/
 sudo nginx -t && sudo systemctl reload nginx
 sudo certbot --nginx -d example.com
@@ -166,11 +166,11 @@ sudo certbot --nginx -d example.com
 **Update later**
 
 ```bash
-cd /opt/crowd-console && git pull
+cd /opt/streamjammer && git pull
 npm ci && npm run build
 npm ci --omit=dev --prefix server
 sudo cp -r dist/. /var/www/korpikorv/
-sudo systemctl restart crowd-console
+sudo systemctl restart streamjammer
 ```
 
 ## Good to know
