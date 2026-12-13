@@ -262,6 +262,18 @@ function readRequestBody(req, maxBytes) {
   });
 }
 
+/**
+ * Parse the request path and query. The base is fixed: the Host header is
+ * client-controlled and only the path and query are ever used.
+ */
+function parseRequestUrl(req) {
+  try {
+    return new URL(req.url || '/', 'http://relay.invalid');
+  } catch {
+    return null;
+  }
+}
+
 function sendJson(res, statusCode, payload) {
   res.writeHead(statusCode, {
     'Content-Type': 'application/json',
@@ -281,7 +293,11 @@ export function createRelayServer(config = readConfig()) {
   } = config;
 
   const httpServer = http.createServer(async (req, res) => {
-    const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
+    const url = parseRequestUrl(req);
+    if (!url) {
+      sendJson(res, 400, { error: 'Bad request.' });
+      return;
+    }
     // Strip BASE_PATH so /api/... (dev) and <base>/api/... (nginx) work identically
     const normalizedPath =
       basePath && url.pathname.startsWith(`${basePath}/`)
@@ -405,7 +421,16 @@ export function createRelayServer(config = readConfig()) {
   });
 
   wss.on('connection', (ws, req) => {
-    const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
+    // Attach first: a connection rejected below can still emit errors.
+    ws.on('error', () => {
+      // Handled by close
+    });
+
+    const url = parseRequestUrl(req);
+    if (!url) {
+      ws.close(1008, 'Bad request');
+      return;
+    }
     const roomId = sanitizeRoomId(url.searchParams.get('room') || '');
     const action = url.searchParams.get('action') || 'join';
     const providedToken = sanitizeToken(url.searchParams.get('token') || '');
@@ -629,10 +654,6 @@ export function createRelayServer(config = readConfig()) {
       } else {
         broadcastPresence(room);
       }
-    });
-
-    ws.on('error', () => {
-      // Handled by close
     });
   });
 

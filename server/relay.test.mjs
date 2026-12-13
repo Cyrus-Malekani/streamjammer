@@ -1,5 +1,6 @@
 import { readConfig } from './config.mjs';
 import { describe, expect, it } from 'vitest';
+import net from 'node:net';
 import WebSocket from 'ws';
 import { createRelayServer } from './relay.mjs';
 
@@ -202,6 +203,88 @@ describe('Host/Guest WebSocket relay & WAV clips API', () => {
       host.close();
     } finally {
       await new Promise((resolve) => httpServer.close(resolve));
+    }
+  });
+});
+
+async function startRelay(overrides = {}) {
+  const { httpServer } = createRelayServer({ ...readConfig({}), ...overrides });
+  await new Promise((resolve) => httpServer.listen(0, '127.0.0.1', resolve));
+  const { port } = httpServer.address();
+  return {
+    port,
+    http: `http://127.0.0.1:${port}`,
+    ws: `ws://127.0.0.1:${port}/ws`,
+    close: () =>
+      new Promise((resolve) => {
+        httpServer.closeAllConnections();
+        httpServer.close(resolve);
+      }),
+  };
+}
+
+function rawRequest(port, requestText) {
+  return new Promise((resolve, reject) => {
+    let reply = '';
+    const socket = net.connect(port, '127.0.0.1', () => socket.write(requestText));
+    socket.setTimeout(1000, () => socket.destroy(new Error('No reply')));
+    socket.on('data', (chunk) => (reply += chunk));
+    socket.on('end', () => resolve(reply));
+    socket.on('error', reject);
+  });
+}
+
+describe('Relay crash resistance', () => {
+  it('survives an oversized message on a connection rejected early', async () => {
+    const relay = await startRelay();
+    try {
+      const bad = new WebSocket(relay.ws);
+      bad.on('error', () => {});
+      bad.on('open', () => bad.send('x'.repeat(20 * 1024)));
+      await new Promise((resolve) => bad.on('close', resolve));
+      await new Promise((r) => setTimeout(r, 50));
+      expect((await fetch(`${relay.http}/health`)).status).toBe(200);
+    } finally {
+      await relay.close();
+    }
+  });
+
+  it('ignores a malformed Host header on HTTP and WebSocket requests', async () => {
+    const relay = await startRelay();
+    try {
+      const reply = await rawRequest(
+        relay.port,
+        'GET /health HTTP/1.1\r\nHost: [\r\nConnection: close\r\n\r\n',
+      );
+      expect(reply).toContain('200 OK');
+
+      const ws = new WebSocket(`${relay.ws}?room=odd-host&action=create`, {
+        headers: { Host: '[' },
+      });
+      expect((await nextMessage(ws, (m) => m.t === 'welcome')).role).toBe('host');
+      ws.close();
+    } finally {
+      await relay.close();
+    }
+  });
+
+  it('rejects a malformed request URL without crashing', async () => {
+    const relay = await startRelay();
+    try {
+      const reply = await rawRequest(
+        relay.port,
+        'GET //[ HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n',
+      );
+      expect(reply).toContain('400 Bad Request');
+
+      const code = await new Promise((resolve, reject) => {
+        const ws = new WebSocket(`ws://127.0.0.1:${relay.port}//[`);
+        ws.on('close', resolve);
+        ws.on('error', reject);
+      });
+      expect(code).toBe(1008);
+    } finally {
+      await relay.close();
     }
   });
 });
