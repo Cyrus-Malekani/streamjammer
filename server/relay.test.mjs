@@ -1,9 +1,9 @@
 import { readConfig } from './config.mjs';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import http from 'node:http';
 import net from 'node:net';
 import WebSocket from 'ws';
-import { createClaimRegistry, createRelayServer } from './relay.mjs';
+import { claimCap, createClaimRegistry, createRelayServer } from './relay.mjs';
 
 function nextMessage(ws, predicate, timeoutMs = 2000) {
   return new Promise((resolve, reject) => {
@@ -440,16 +440,75 @@ describe('Claimed room codes', () => {
     }
   });
 
-  it('expires idle claims only, after the time limit', () => {
+  async function floodClaims(relay, count) {
+    for (let done = 0; done < count; done += 50) {
+      const batch = Array.from({ length: 50 }, (_, i) =>
+        connect(relay, `room=flood-${done + i}&action=create`),
+      );
+      for (const { ws } of await Promise.all(batch)) ws.close();
+      await sleep(20);
+    }
+  }
+
+  it('survives a flood of new claims, cleaned up or guest-recreated', async () => {
+    const relay = await startRelay({ emptyRoomGraceMs: 1 });
+    try {
+      await abandonRoom(relay, 'flood-victim');
+      await abandonRoom(relay, 'flood-visited');
+      const guest = await connect(relay, 'room=flood-visited&action=join');
+      await floodClaims(relay, 1050);
+      expect(await closeCode(relay, 'room=flood-victim&action=create')).toBe(1008);
+      expect(await closeCode(relay, 'room=flood-visited&action=create')).toBe(1008);
+      guest.ws.close();
+    } finally {
+      await relay.close();
+    }
+  }, 20_000);
+
+  it('does not let a guest visit extend a claim', async () => {
+    const relay = await startRelay({ emptyRoomGraceMs: 20 });
+    const start = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+    try {
+      await abandonRoom(relay, 'visit-room');
+      clock.mockReturnValue(start + 23 * 3_600_000);
+      const guest = await connect(relay, 'room=visit-room&action=join');
+      await disconnect(guest.ws);
+      clock.mockReturnValue(start + 25 * 3_600_000);
+      expect(await closeCode(relay, 'room=visit-room&action=create')).toBe('accepted');
+    } finally {
+      clock.mockRestore();
+      await relay.close();
+    }
+  });
+
+  it('sizes the claim limit so that nothing is evicted early by default', () => {
+    // 200 rooms, each cleaned up at most once per 5 minute grace, for 24 hours.
+    expect(claimCap(200)).toBe(200 * 289);
+    expect(claimCap(10_000)).toBe(100_000);
+  });
+
+  it('expires claims after the time limit and drops them on insert', () => {
     let time = 0;
     const claims = createClaimRegistry({ ttlMs: 100, now: () => time });
-    claims.active('live', 'aa');
     claims.idle('gone', 'bb');
     time = 99;
     expect(claims.get('gone')).toBe('bb');
     time = 100;
+    claims.idle('next', 'cc');
+    expect(claims.size).toBe(1);
     expect(claims.get('gone')).toBeNull();
-    expect(claims.get('live')).toBe('aa');
+  });
+
+  it('evicts an expired claim before an unexpired older one', () => {
+    let time = 0;
+    const claims = createClaimRegistry({ ttlMs: 100, max: 2, now: () => time });
+    claims.idle('keep', 'aa');
+    claims.idle('short', 'bb', 10);
+    time = 20;
+    claims.idle('new', 'cc');
+    expect(claims.get('keep')).toBe('aa');
+    expect(claims.get('new')).toBe('cc');
   });
 
   it('drops the least recently active claim beyond the limit', () => {

@@ -125,14 +125,14 @@ location = $BASE_PATH/ws {
     proxy_set_header Upgrade \$http_upgrade;
     proxy_set_header Connection "upgrade";
     proxy_set_header Host \$host;
-    access_log off; # URLs carry the host token
+    access_log off;
 }
 
 location $BASE_PATH/api/ {
     proxy_pass http://127.0.0.1:$PORT;
     proxy_set_header Host \$host;
     client_max_body_size ${clip_mb}m;
-    access_log off;
+    access_log off; # clip URLs carry per-clip keys
 }
 NGINX
 } >"$SNIPPET"
