@@ -290,6 +290,7 @@ export function createRelayServer(config = readConfig()) {
     maxClips: MAX_CLIPS_PER_ROOM,
     maxClipBytes: MAX_CLIP_BYTES,
     pausedMessage: DEFAULT_DISABLED_MESSAGE,
+    emptyRoomGraceMs = EMPTY_ROOM_GRACE_MS, // overridden by tests only
   } = config;
 
   const httpServer = http.createServer(async (req, res) => {
@@ -327,8 +328,10 @@ export function createRelayServer(config = readConfig()) {
       }
 
       const isHost = Boolean(token && tokensEqual(token, room.hostToken));
-      if (!isHost && (!room.enabled || !room.micEnabled)) {
-        sendJson(res, 403, { error: 'Voice clip recording is currently paused by the host.' });
+      const guestBlocked = () => !isHost && (!room.enabled || !room.micEnabled);
+      const pausedError = { error: 'Voice clip recording is currently paused by the host.' };
+      if (guestBlocked()) {
+        sendJson(res, 403, pausedError);
         return;
       }
 
@@ -340,6 +343,16 @@ export function createRelayServer(config = readConfig()) {
         sendJson(res, Number(status) || 400, {
           error: status === 413 ? 'Clip exceeds maximum allowed size.' : 'Upload failed.',
         });
+        return;
+      }
+
+      // The body can take a while: the room or the permission may have changed.
+      if (rooms.get(roomId) !== room) {
+        sendJson(res, 404, { error: 'Room not active.' });
+        return;
+      }
+      if (guestBlocked()) {
+        sendJson(res, 403, pausedError);
         return;
       }
 
@@ -483,12 +496,30 @@ export function createRelayServer(config = readConfig()) {
         role = 'guest';
       }
     } else {
+      const holdsToken = Boolean(
+        room.hostToken && providedToken && tokensEqual(providedToken, room.hostToken),
+      );
+
+      // Turn connections away before touching the room or its cleanup timer.
+      if (room.hostToken && !holdsToken && action === 'create') {
+        safeSend(ws, {
+          t: 'error',
+          code: 'ROOM_TAKEN',
+          message: 'That room already has a host. Pick a new room code or join as a guest.',
+        });
+        ws.close(1008, 'Room already hosted');
+        return;
+      }
+      if (room.clients.size >= MAX_PEERS_PER_ROOM) {
+        ws.close(1013, 'Room is full');
+        return;
+      }
       if (room.cleanupTimer) {
         clearTimeout(room.cleanupTimer);
         room.cleanupTimer = null;
       }
 
-      if (room.hostToken && providedToken && tokensEqual(providedToken, room.hostToken)) {
+      if (holdsToken) {
         role = 'host';
         issuedToken = room.hostToken;
       } else if (!room.hostToken && action === 'create') {
@@ -505,22 +536,9 @@ export function createRelayServer(config = readConfig()) {
         broadcastEnabled(room);
         broadcastMicEnabled(room);
         broadcastConfig(room, '');
-      } else if (action === 'create') {
-        safeSend(ws, {
-          t: 'error',
-          code: 'ROOM_TAKEN',
-          message: 'That room already has a host. Pick a new room code or join as a guest.',
-        });
-        ws.close(1008, 'Room already hosted');
-        return;
       } else {
         role = 'guest';
       }
-    }
-
-    if (room.clients.size >= MAX_PEERS_PER_ROOM) {
-      ws.close(1013, 'Room is full');
-      return;
     }
 
     const clientId = crypto.randomBytes(6).toString('hex');
@@ -647,7 +665,7 @@ export function createRelayServer(config = readConfig()) {
             if (room.clients.size === 0) {
               rooms.delete(roomId);
             }
-          }, EMPTY_ROOM_GRACE_MS);
+          }, emptyRoomGraceMs);
         } else {
           rooms.delete(roomId);
         }
