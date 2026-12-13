@@ -6,7 +6,7 @@ import { readConfig } from './config.mjs';
 const MAX_SLIDERS = 16;
 const EMPTY_ROOM_GRACE_MS = 5 * 60 * 1000;
 const CLAIM_TTL_MS = 24 * 60 * 60 * 1000;
-const MAX_CLAIMS = 1000;
+const MAX_CLAIMS = 100_000;
 const WS_PROTOCOL = 'streamjammer';
 const WS_TOKEN_PREFIX = 'token.';
 
@@ -26,6 +26,8 @@ const WS_TOKEN_PREFIX = 'token.';
  * }} StoredClip
  * @typedef {{
  *   hostToken: string | null,
+ *   ownerToken?: string,
+ *   ownerExpiresAt?: number,
  *   enabled: boolean,
  *   micEnabled: boolean,
  *   disabledMessage: string,
@@ -49,41 +51,70 @@ const WS_TOKEN_PREFIX = 'token.';
 const rooms = new Map();
 
 /**
- * Remembers which token claimed a room code after the room itself is gone.
- * In memory only, so a restart forgets all claims. Map order is least recently
- * active first.
+ * Enough for every claim that can be made within the TTL: a new one needs a
+ * hosted room to be cleaned up, which happens at most once per grace period and
+ * room. The ceiling bounds memory when maxRooms is configured very high.
+ */
+export function claimCap(maxRooms) {
+  const cleanupsPerRoom = Math.ceil(CLAIM_TTL_MS / EMPTY_ROOM_GRACE_MS) + 1;
+  return Math.min(maxRooms * cleanupsPerRoom, MAX_CLAIMS);
+}
+
+/**
+ * Remembers which token owns the code of a room that no longer exists; while a
+ * room exists, the token is kept on the room itself. In memory only, so a
+ * restart forgets all claims.
  */
 export function createClaimRegistry({
   ttlMs = CLAIM_TTL_MS,
   max = MAX_CLAIMS,
-  now = Date.now,
+  now = () => Date.now(),
 } = {}) {
   /** @type {Map<string, { token: string, expiresAt: number }>} */
   const claims = new Map();
-  const set = (roomId, token, expiresAt) => {
-    claims.delete(roomId);
-    claims.set(roomId, { token, expiresAt });
-    if (claims.size > max) claims.delete(claims.keys().next().value);
+  const isExpired = (claim) => now() >= claim.expiresAt;
+
+  const find = (roomId) => {
+    const claim = claims.get(roomId);
+    if (!claim) return null;
+    if (isExpired(claim)) {
+      claims.delete(roomId);
+      return null;
+    }
+    return claim;
+  };
+
+  const prune = () => {
+    for (const [roomId, claim] of claims) {
+      if (!isExpired(claim)) break;
+      claims.delete(roomId);
+    }
+    if (claims.size <= max) return;
+    // Visited rooms keep their old expiry, so expired claims can also sit further back.
+    for (const [roomId, claim] of claims) {
+      if (isExpired(claim)) claims.delete(roomId);
+    }
+    while (claims.size > max) claims.delete(claims.keys().next().value);
   };
 
   return {
-    get(roomId) {
-      const claim = claims.get(roomId);
-      if (!claim) return null;
-      if (now() >= claim.expiresAt) {
-        claims.delete(roomId);
-        return null;
-      }
-      return claim.token;
+    get size() {
+      return claims.size;
     },
-    /** The room is in use: the claim cannot expire. */
-    active: (roomId, token) => set(roomId, token, Infinity),
-    /** The room emptied: the claim expires ttlMs from now. */
-    idle: (roomId, token) => set(roomId, token, now() + ttlMs),
+    get: (roomId) => find(roomId)?.token ?? null,
+    /** Remove and return the claim, for a room that exists again. */
+    take(roomId) {
+      const claim = find(roomId);
+      claims.delete(roomId);
+      return claim;
+    },
+    idle(roomId, token, expiresAt = now() + ttlMs) {
+      claims.delete(roomId);
+      claims.set(roomId, { token, expiresAt });
+      prune();
+    },
   };
 }
-
-const claims = createClaimRegistry();
 
 const ROOM_TAKEN_ERROR = {
   t: 'error',
@@ -353,6 +384,19 @@ export function createRelayServer(config = readConfig()) {
     emptyRoomGraceMs = EMPTY_ROOM_GRACE_MS, // overridden by tests only
   } = config;
 
+  const claims = createClaimRegistry({ max: claimCap(MAX_ROOMS) });
+
+  /** Remove a room, moving its owner's claim to the registry. */
+  function deleteRoom(roomId, room) {
+    rooms.delete(roomId);
+    if (room.hostToken) {
+      claims.idle(roomId, room.hostToken);
+    } else if (room.ownerToken) {
+      // Only hosting renews a claim; a guest visit leaves its expiry alone.
+      claims.idle(roomId, room.ownerToken, room.ownerExpiresAt);
+    }
+  }
+
   const httpServer = http.createServer(async (req, res) => {
     const url = parseRequestUrl(req);
     if (!url) {
@@ -515,7 +559,7 @@ export function createRelayServer(config = readConfig()) {
 
     let room = rooms.get(roomId);
     // The token that owns this room code, even if the room was cleaned up since.
-    const ownerToken = room?.hostToken || claims.get(roomId);
+    const ownerToken = room ? room.hostToken || room.ownerToken : claims.get(roomId);
     const holdsToken = Boolean(
       ownerToken && providedToken && tokensEqual(providedToken, ownerToken),
     );
@@ -536,6 +580,7 @@ export function createRelayServer(config = readConfig()) {
         return;
       }
 
+      const claim = claims.take(roomId);
       if (action === 'create') {
         const hostToken = providedToken || crypto.randomBytes(18).toString('hex');
         room = {
@@ -557,6 +602,8 @@ export function createRelayServer(config = readConfig()) {
           hostToken: null,
           enabled: false,
           micEnabled: false,
+          ownerToken: claim?.token,
+          ownerExpiresAt: claim?.expiresAt,
           disabledMessage: 'Waiting for host to start the session…',
           sliders: [],
           clips: [],
@@ -610,8 +657,6 @@ export function createRelayServer(config = readConfig()) {
       alive: true,
     };
     room.clients.set(clientId, entry);
-    const claimToken = room.hostToken || ownerToken;
-    if (claimToken) claims.active(roomId, claimToken);
 
     ws.on('pong', () => {
       entry.alive = true;
@@ -720,16 +765,14 @@ export function createRelayServer(config = readConfig()) {
     ws.on('close', () => {
       room.clients.delete(clientId);
       if (room.clients.size === 0) {
-        const claimToken = room.hostToken || claims.get(roomId);
-        if (claimToken) claims.idle(roomId, claimToken);
         if (room.hostToken) {
           room.cleanupTimer = setTimeout(() => {
             if (room.clients.size === 0) {
-              rooms.delete(roomId);
+              deleteRoom(roomId, room);
             }
           }, emptyRoomGraceMs);
         } else {
-          rooms.delete(roomId);
+          deleteRoom(roomId, room);
         }
       } else {
         broadcastPresence(room);
