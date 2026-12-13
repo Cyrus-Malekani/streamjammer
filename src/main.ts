@@ -8,6 +8,7 @@ import {
   pickNextSafeCc,
 } from './midi/ccCatalog';
 import { WebMidiController, type WebMidiSnapshot } from './midi/webMidi';
+import { readSavedSliders } from './savedSliders';
 import {
   RelayClient,
   generateRoomCode,
@@ -309,7 +310,7 @@ function getSavedHostToken(room: string): string | null {
 
 function loadSavedHostSliders(): SliderModel[] | null {
   try {
-    const raw = localStorage.getItem(HOST_SLIDERS_KEY);
+    const raw = readSavedSliders(localStorage, HOST_SLIDERS_KEY, APP_NAME);
     if (!raw) return null;
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed) || parsed.length === 0) return null;
