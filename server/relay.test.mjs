@@ -1,5 +1,6 @@
 import { readConfig } from './config.mjs';
 import { describe, expect, it } from 'vitest';
+import http from 'node:http';
 import net from 'node:net';
 import WebSocket from 'ws';
 import { createRelayServer } from './relay.mjs';
@@ -208,7 +209,7 @@ describe('Host/Guest WebSocket relay & WAV clips API', () => {
 });
 
 async function startRelay(overrides = {}) {
-  const { httpServer } = createRelayServer({ ...readConfig({}), ...overrides });
+  const { httpServer, wss } = createRelayServer({ ...readConfig({}), ...overrides });
   await new Promise((resolve) => httpServer.listen(0, '127.0.0.1', resolve));
   const { port } = httpServer.address();
   return {
@@ -217,6 +218,7 @@ async function startRelay(overrides = {}) {
     ws: `ws://127.0.0.1:${port}/ws`,
     close: () =>
       new Promise((resolve) => {
+        for (const socket of wss.clients) socket.terminate();
         httpServer.closeAllConnections();
         httpServer.close(resolve);
       }),
@@ -283,6 +285,110 @@ describe('Relay crash resistance', () => {
         ws.on('error', reject);
       });
       expect(code).toBe(1008);
+    } finally {
+      await relay.close();
+    }
+  });
+});
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function connect(relay, query) {
+  const ws = new WebSocket(`${relay.ws}?${query}`);
+  const welcome = await nextMessage(ws, (m) => m.t === 'welcome');
+  return { ws, welcome };
+}
+
+async function disconnect(ws) {
+  ws.close();
+  await new Promise((resolve) => ws.on('close', resolve));
+  await sleep(10); // let the relay process the close
+}
+
+function closeCode(relay, query) {
+  return new Promise((resolve) => new WebSocket(`${relay.ws}?${query}`).on('close', resolve));
+}
+
+/** Start an upload, run `meanwhile` once the relay is waiting for the rest of the body. */
+async function uploadWhile(relay, path, meanwhile) {
+  const wav = makeTinyWavBuffer();
+  const req = http.request(`${relay.http}${path}`, {
+    method: 'POST',
+    headers: { 'Content-Length': wav.length },
+  });
+  const status = new Promise((resolve, reject) => {
+    req.on('response', (res) => {
+      res.resume();
+      resolve(res.statusCode);
+    });
+    req.on('error', reject);
+  });
+  req.write(wav.subarray(0, 10));
+  await sleep(50);
+  await meanwhile();
+  req.end(wav.subarray(10));
+  return status;
+}
+
+describe('Rejected connections', () => {
+  it('lets an empty room expire after a ROOM_TAKEN rejection', async () => {
+    const relay = await startRelay({ emptyRoomGraceMs: 80 });
+    try {
+      const host = await connect(relay, 'room=taken-room&action=create');
+      await disconnect(host.ws);
+      expect(await closeCode(relay, 'room=taken-room&action=create')).toBe(1008);
+      await sleep(150);
+      const guest = await connect(relay, 'room=taken-room&action=join');
+      expect(guest.welcome.enabled).toBe(false);
+      guest.ws.close();
+    } finally {
+      await relay.close();
+    }
+  });
+
+  it('does not change a full room when a create is turned away', async () => {
+    const relay = await startRelay({ maxPeers: 2 });
+    try {
+      const a = await connect(relay, 'room=full-room&action=join');
+      const b = await connect(relay, 'room=full-room&action=join');
+      expect(await closeCode(relay, 'room=full-room&action=create')).toBe(1013);
+      await disconnect(b.ws);
+      const c = await connect(relay, 'room=full-room&action=join');
+      expect(c.welcome.enabled).toBe(false);
+      a.ws.close();
+      c.ws.close();
+    } finally {
+      await relay.close();
+    }
+  });
+});
+
+describe('Clip upload re-check', () => {
+  it('refuses a guest clip if the mic was disabled during the upload', async () => {
+    const relay = await startRelay();
+    try {
+      const host = await connect(relay, 'room=race-mic&action=create');
+      const status = await uploadWhile(relay, '/api/clips?room=race-mic', async () => {
+        const off = nextMessage(host.ws, (m) => m.t === 'mic_enabled');
+        host.ws.send(JSON.stringify({ t: 'set_mic_enabled', micEnabled: false }));
+        await off;
+      });
+      expect(status).toBe(403);
+      host.ws.close();
+    } finally {
+      await relay.close();
+    }
+  });
+
+  it('refuses a clip if the room was removed during the upload', async () => {
+    const relay = await startRelay({ emptyRoomGraceMs: 20 });
+    try {
+      const host = await connect(relay, 'room=race-gone&action=create');
+      const status = await uploadWhile(relay, '/api/clips?room=race-gone', async () => {
+        await disconnect(host.ws);
+        await sleep(60);
+      });
+      expect(status).toBe(404);
     } finally {
       await relay.close();
     }
