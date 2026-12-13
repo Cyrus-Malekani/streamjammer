@@ -138,9 +138,12 @@ NGINX
 } >"$SNIPPET"
 
 if [[ $NGINX_SITE == 1 ]]; then
+  listen6=
+  if [[ -f /proc/net/if_inet6 ]]; then listen6='listen [::]:80;'; fi
   cat >"$SITE" <<NGINX
 server {
     listen 80;
+    $listen6
     server_name $DOMAIN;
     include $SNIPPET;
 }

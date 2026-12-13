@@ -34,6 +34,10 @@ jobs:
         run: |
           sudo ./deploy/install.sh
           sudo ./deploy/install.sh
-      - run: node deploy/smoke.mjs http://localhost/jam
+      - name: Check over IPv4 and IPv6
+        run: |
+          curl -4fsS -o /dev/null http://localhost/jam/
+          curl -6fsS -o /dev/null http://localhost/jam/
+          node deploy/smoke.mjs http://localhost/jam
       - if: failure()
         run: sudo journalctl -u streamjammer -u nginx --no-pager
